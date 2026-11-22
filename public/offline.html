@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#efe7d6" />
+    <title>غرس · بلا اتصال</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #efe7d6;
+        color: #1c1917;
+        font-family: system-ui, "IBM Plex Sans Arabic", sans-serif;
+      }
+      main {
+        width: min(32rem, calc(100% - 2.5rem));
+        border: 1px solid #d9c89a;
+        border-radius: 1.25rem;
+        background: #fffdf7;
+        padding: 2rem;
+        text-align: center;
+      }
+      h1 { color: #7c5a10; margin-top: 0; }
+      button {
+        border: 0;
+        border-radius: 0.75rem;
+        background: #b45309;
+        color: white;
+        padding: 0.75rem 1.25rem;
+        font: inherit;
+        font-weight: 700;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>أنت بلا اتصال</h1>
+      <p>اتصل بالإنترنت ثم حاول فتح الصفحة مرة أخرى.</p>
+      <button type="button" onclick="location.reload()">إعادة المحاولة</button>
+    </main>
+  </body>
+</html>

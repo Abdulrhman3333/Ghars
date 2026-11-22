@@ -4,7 +4,7 @@ import { createStaticClient } from '@/lib/supabase/static';
 import type { ChapterMeta, PageInput, PageWord, VerseMeta } from './model';
 
 export type ErrorType = { id: number; code: string; name_ar: string; color_hex: string };
-export type ErrorSubtype = { id: number; error_type_id: number; name_ar: string };
+export type ErrorSubtype = { id: number; error_type_id: number; name_ar: string; is_quick: boolean };
 
 export type LoadedPage = {
   input: PageInput;
@@ -46,7 +46,7 @@ async function fetchMushafPage(page: number): Promise<LoadedPage | null> {
     supabase.from('quran_words').select('location, verse_key, page, word_position').in('verse_key', keys),
     supabase.from('chapters').select('id, verses_count, bismillah_pre, name_arabic'),
     supabase.from('error_types').select('id, code, name_ar, color_hex').order('sort'),
-    supabase.from('error_subtypes').select('id, error_type_id, name_ar').order('sort'),
+    supabase.from('error_subtypes').select('id, error_type_id, name_ar, is_quick').order('sort'),
   ]);
 
   const verses = (verseRes.data ?? []) as VerseMeta[];

@@ -100,13 +100,86 @@ export async function sendSession(_prev: ActionState, formData: FormData): Promi
   if (!parsed.success) return { error: ar.common.unexpected };
 
   const supabase = await createClient();
+  const rawChanges = formData.get('changes');
+  if (typeof rawChanges === 'string' && rawChanges.trim()) {
+    const changeSchema = z.object({
+      id: z.string().uuid(),
+      location: z.string().regex(/^\d{1,3}:\d{1,3}:\d{1,3}$/),
+      removeIds: z.array(z.string().uuid()).max(20),
+      insert: z.object({
+        typeId: z.number().int().positive(),
+        subtypeId: z.number().int().positive().nullable(),
+        letterIndex: z.number().int().min(0).max(80).nullable(),
+      }).nullable(),
+      insertId: z.string().uuid().nullable(),
+      createdAt: z.number().int().nonnegative(),
+    });
+    let changes: z.infer<typeof changeSchema>[] = [];
+    try {
+      const parsedChanges = z.array(changeSchema).max(3000).safeParse(JSON.parse(rawChanges));
+      if (!parsedChanges.success) return { error: ar.common.unexpected };
+      changes = parsedChanges.data;
+    } catch {
+      return { error: ar.common.unexpected };
+    }
+
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { error: ar.common.unexpected };
+    const { data: me } = await supabase.from('users').select('id').eq('auth_user_id', user.id).single();
+    if (!me) return { error: ar.common.unexpected };
+
+    const { data: session } = await supabase
+      .from('mushaf_sessions')
+      .select('id, reciter_id, listener_id, state')
+      .eq('id', parsed.data)
+      .single();
+    if (!session
+      || session.listener_id !== me.id
+      || session.state !== 'draft') {
+      return { error: ar.common.unexpected };
+    }
+
+    const removedIds = new Set(changes.flatMap((change) => change.removeIds));
+    const removeIds = [...removedIds];
+    const insertIdSet = new Set(changes.map((change) => change.insertId).filter((id): id is string => id !== null));
+    const cancelledInsertIds = new Set([...removedIds].filter((id) => insertIdSet.has(id)));
+    if (removeIds.length > 0) {
+      const { error: deleteError } = await supabase
+        .from('mushaf_errors')
+        .delete()
+        .in('id', removeIds);
+      if (deleteError) return { error: ar.common.unexpected };
+    }
+
+    const inserts = changes
+      .filter((change) => change.insert !== null
+        && (change.insertId === null || !cancelledInsertIds.has(change.insertId)))
+      .map((change) => ({
+        session_id: parsed.data,
+        reciter_id: session.reciter_id,
+        marker_id: me.id,
+        location: change.location,
+        letter_indexes: change.insert!.letterIndex === null ? null : [change.insert!.letterIndex],
+        error_type_id: change.insert!.typeId,
+        subtype_id: change.insert!.subtypeId,
+      }));
+    if (inserts.length > 0) {
+      const { error: insertError } = await supabase
+        .from('mushaf_errors')
+        .insert(inserts);
+      if (insertError) return { error: ar.common.unexpected };
+    }
+  }
+
   const { data, error } = await supabase.rpc('send_session', { p_session_id: parsed.data });
   if (error) {
     return { error: /no marks/i.test(error.message) ? ar.sessions.emptySession : ar.common.unexpected };
   }
 
   revalidatePath('/sessions');
-  redirect(data === 'accepted' ? '/sessions?sent=accepted' : '/sessions?sent=pending');
+  return { success: data === 'accepted' ? 'accepted' : 'pending' };
 }
 
 export async function respondToSession(formData: FormData): Promise<void> {

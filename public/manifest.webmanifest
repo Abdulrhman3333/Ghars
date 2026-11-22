@@ -1,0 +1,21 @@
+{
+  "name": "غرس",
+  "short_name": "غرس",
+  "description": "منصة غرس لتعلم تلاوة أجزاء القرآن ومراجعة الأخطاء.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/home",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#efe7d6",
+  "theme_color": "#efe7d6",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -11,11 +11,16 @@ import {
 } from 'react';
 import { useRouter } from 'next/navigation';
 import ar from '@/messages/ar.json';
-import { applyMark, type SavedMark } from '@/lib/actions/marks';
 import type { ErrorSubtype, ErrorType } from '@/lib/mushaf/load';
 import type { Line, LineItem, WordItem } from '@/lib/mushaf/model';
 import { clusterize } from '@/lib/mushaf/clusters';
 import { planLetter, planWord, type MarkPlan, type MarkRow, type Tool } from '@/lib/mushaf/plan';
+import {
+  getSessionMarkChanges,
+  mergeSessionMarkChanges,
+  saveSessionMarkChange,
+  type LocalMarkChange,
+} from '@/lib/mushaf/local-marks';
 import { fitLines } from './fit';
 import './mushaf.css';
 
@@ -57,32 +62,28 @@ async function loadPageFont(page: number): Promise<string> {
   return family;
 }
 
-const toRow = (r: SavedMark): MarkRow => ({
-  id: r.id,
-  location: r.location,
-  letterIndex: r.letter_indexes?.[0] ?? null,
-  typeId: r.error_type_id,
-  subtypeId: r.subtype_id,
-  readonly: false,
-});
-
 export function MushafView(props: Props) {
   const { page, lines, chapterNames, types, subtypes, initialMarks, hrefBase, sessionId, canEdit } = props;
   const router = useRouter();
 
   const typeById = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
+  const quickSubtypes = useMemo(
+    () => subtypes.filter((subtype) => subtype.is_quick).slice(0, 5),
+    [subtypes],
+  );
   const tajweed = types.find((t) => t.code === 'tajweed');
   const defaultTool: Tool = types[0]?.id ?? 'erase';
 
   const [rows, setRows] = useState<MarkRow[]>(initialMarks);
   const rowsRef = useRef<MarkRow[]>(initialMarks);
-  const chain = useRef<Promise<void>>(Promise.resolve());
   const [tool, setTool] = useState<Tool>(defaultTool);
   const [subtypeId, setSubtypeId] = useState<number | null>(null);
   /* kind chosen inside the letter modal; deliberately starts empty on every long press
      so the previously selected kind is never applied automatically */
   const [modalTool, setModalTool] = useState<Tool | null>(null);
   const [modalSubtype, setModalSubtype] = useState<number | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advancedTypeId, setAdvancedTypeId] = useState<number | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [fontFor, setFontFor] = useState<number | null>(null);
@@ -101,8 +102,20 @@ export function MushafView(props: Props) {
   }
 
   useEffect(() => {
-    commit(initialMarks);
-  }, [initialMarks]);
+    let cancelled = false;
+    async function hydrate() {
+      if (!sessionId) {
+        commit(initialMarks);
+        return;
+      }
+      const changes = await getSessionMarkChanges(sessionId);
+      if (!cancelled) commit(mergeSessionMarkChanges(initialMarks, changes));
+    }
+    void hydrate();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialMarks, sessionId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -131,23 +144,35 @@ export function MushafView(props: Props) {
     };
   }, [fontReady, lines]);
 
-  /* serialized writes: each plan reads the latest rows, so rapid taps never race */
+  /* Apply changes instantly in memory and persist them locally for the final batch send. */
   function enqueue(build: () => MarkPlan | null) {
     if (!editable) return;
-    chain.current = chain.current.then(async () => {
-      const plan = build();
-      if (!plan) return;
+    const plan = build();
+    if (!plan) return;
+    const removeIds = new Set(plan.removeIds);
+    const insertId = plan.insert ? crypto.randomUUID() : null;
+    const next = rowsRef.current.filter((row) => !removeIds.has(row.id));
+    if (plan.insert) {
+      next.push({
+        id: insertId!,
+        location: plan.location,
+        letterIndex: plan.insert.letterIndex,
+        typeId: plan.insert.typeId,
+        subtypeId: plan.insert.subtypeId,
+        readonly: false,
+      });
+    }
+    commit(next);
+    if (sessionId) {
+      const change: LocalMarkChange = {
+        ...plan,
+        id: crypto.randomUUID(),
+        insertId,
+        createdAt: Date.now(),
+      };
       setBusy(true);
-      const res = await applyMark({ ...plan, sessionId });
-      setBusy(false);
-      if (res.error) {
-        setBanner(res.error);
-        router.refresh();
-        return;
-      }
-      const kept = rowsRef.current.filter((r) => !plan.removeIds.includes(r.id));
-      commit(res.row ? [...kept, toRow(res.row)] : kept);
-    });
+      void saveSessionMarkChange(sessionId, change).finally(() => setBusy(false));
+    }
   }
 
   function flashBanner(text: string) {
@@ -340,18 +365,31 @@ export function MushafView(props: Props) {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {types.map((t) => (
+          {quickSubtypes.map((subtype) => {
+            const type = typeById.get(subtype.error_type_id);
+            return (
             <button
-              key={t.id}
+              key={subtype.id}
               type="button"
-              aria-pressed={tool === t.id}
-              onClick={() => setTool(t.id)}
-              className="flex items-center gap-1 rounded-lg border border-sand bg-white px-2 py-1 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-amber-brand"
+              aria-pressed={tool === subtype.error_type_id && subtypeId === subtype.id}
+              onClick={() => {
+                setTool(subtype.error_type_id);
+                setSubtypeId(subtype.id);
+              }}
+              className="flex items-center gap-1 rounded-lg border border-sand bg-white px-2.5 py-1.5 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-amber-brand"
             >
-              <span className="block h-3 w-3 rounded-full" style={{ background: t.color_hex }} />
-              {t.name_ar}
+              <span className="block h-3 w-3 rounded-full" style={{ background: type?.color_hex ?? '#475569' }} />
+              {subtype.name_ar}
             </button>
-          ))}
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setAdvancedOpen(true)}
+            className="rounded-lg border border-gold bg-card px-2.5 py-1.5 text-xs font-bold text-gold-dark"
+          >
+            {ar.mushaf.advancedErrors}
+          </button>
           <button
             type="button"
             aria-pressed={tool === 'erase'}
@@ -360,26 +398,72 @@ export function MushafView(props: Props) {
           >
             {ar.mushaf.erase}
           </button>
-          {tool !== 'erase' && tajweed && tool === tajweed.id && (
-            <select
-              aria-label={ar.mushaf.tajweedSubtype}
-              value={subtypeId ?? ''}
-              onChange={(e) => setSubtypeId(e.target.value ? Number(e.target.value) : null)}
-              className="field-input w-auto py-1 text-xs"
-            >
-              <option value="">{ar.mushaf.anySubtype}</option>
-              {subtypes
-                .filter((s) => s.error_type_id === tajweed.id)
-                .map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name_ar}
-                  </option>
-                ))}
-            </select>
-          )}
           {busy && <span className="text-xs text-ink/50">{ar.mushaf.saving}</span>}
         </div>
       </nav>
+
+      {advancedOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-2 sm:items-center sm:p-4"
+          onClick={() => setAdvancedOpen(false)}
+        >
+          <div
+            className="card max-h-[82dvh] w-full max-w-2xl overflow-y-auto space-y-4"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="font-bold text-gold-dark">{ar.mushaf.advancedErrors}</h2>
+              <button
+                type="button"
+                onClick={() => setAdvancedOpen(false)}
+                className="btn-secondary px-3 py-1 text-xs"
+              >
+                {ar.mushaf.close}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {types
+                .filter((type) => subtypes.some((subtype) => subtype.error_type_id === type.id))
+                .map((type) => (
+                  <button
+                    key={type.id}
+                    type="button"
+                    aria-pressed={advancedTypeId === type.id}
+                    onClick={() => setAdvancedTypeId(type.id)}
+                    className="flex items-center gap-1.5 rounded-xl border border-sand bg-white px-3 py-2 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-amber-brand"
+                  >
+                    <span className="block h-3 w-3 rounded-full" style={{ background: type.color_hex }} />
+                    {type.name_ar}
+                  </button>
+                ))}
+            </div>
+
+            {advancedTypeId && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {subtypes
+                  .filter((subtype) => subtype.error_type_id === advancedTypeId)
+                  .map((subtype) => (
+                    <button
+                      key={subtype.id}
+                      type="button"
+                      onClick={() => {
+                        setTool(subtype.error_type_id);
+                        setSubtypeId(subtype.id);
+                        setAdvancedOpen(false);
+                      }}
+                      className="rounded-xl border border-sand bg-white px-3 py-3 text-start text-sm font-bold text-ink transition active:scale-[0.98] hover:border-amber-brand"
+                    >
+                      {subtype.name_ar}
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {modal && modalWordColors && (
         <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setModal(null)}>
