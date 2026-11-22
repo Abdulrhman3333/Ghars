@@ -6,6 +6,7 @@ import { createClient } from '@/lib/supabase/server';
 import { clusterize } from '@/lib/mushaf/clusters';
 import { isAcceptedViewer } from '@/lib/mushaf/viewer-access';
 import { formatArabicDate, formatArabicTime12, toArabicDigits } from '@/lib/utils';
+import { VerseAudioButtons } from '@/components/mushaf/verse-audio-buttons';
 
 type SessionRow = {
   id: string;
@@ -13,6 +14,8 @@ type SessionRow = {
   reciter_id: string;
   listener_id: string;
   session_date: string;
+  range_start: string | null;
+  range_end: string | null;
 };
 
 type ErrorRow = {
@@ -23,6 +26,7 @@ type ErrorRow = {
 };
 
 type WordRow = { location: string; verse_key: string; page: number; text_uthmani: string };
+type SegmentRow = { verse_key: string; start_ms: number; end_ms: number };
 
 export default async function SessionReviewPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -33,7 +37,7 @@ export default async function SessionReviewPage({ params }: { params: Promise<{ 
 
   const { data: sessionData } = await supabase
     .from('mushaf_sessions')
-    .select('id, state, reciter_id, listener_id, session_date')
+    .select('id, state, reciter_id, listener_id, session_date, range_start, range_end')
     .eq('id', id)
     .single();
   const session = sessionData as unknown as SessionRow | null;
@@ -54,6 +58,12 @@ export default async function SessionReviewPage({ params }: { params: Promise<{ 
     session.state !== 'draft'
       ? await supabase.from('users').select('user_code').eq('id', otherId).single()
       : { data: null as { user_code: string } | null };
+  const { data: alias } = await supabase
+    .from('person_aliases')
+    .select('name')
+    .eq('owner_id', me.id)
+    .eq('person_id', otherId)
+    .maybeSingle();
 
   const [typeRes, subtypeRes] = await Promise.all([
     supabase.from('error_types').select('id, name_ar, color_hex').order('sort'),
@@ -67,6 +77,29 @@ export default async function SessionReviewPage({ params }: { params: Promise<{ 
     .select('location, letter_indexes, error_type_id, subtype_id')
     .eq('session_id', id)
     .returns<ErrorRow[]>();
+
+  const { data: recording } = await supabase
+    .from('session_audio_recordings')
+    .select('id, storage_path')
+    .eq('session_id', id)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const { data: segmentRows } = recording
+    ? await supabase
+        .from('session_verse_segments')
+        .select('verse_key, start_ms, end_ms')
+        .eq('recording_id', recording.id)
+        .returns<SegmentRow[]>()
+    : { data: [] as SegmentRow[] };
+  const signedAudio = recording
+    ? await supabase.storage.from('audio').createSignedUrl(recording.storage_path, 3600)
+    : null;
+  const studentAudioUrl = signedAudio?.data?.signedUrl ?? null;
+  const segmentByVerse = new Map(
+    (segmentRows ?? []).map((segment) => [segment.verse_key, segment]),
+  );
 
   const locs = [...new Set((errors ?? []).map((e) => e.location))];
   const { data: words } = locs.length
@@ -115,9 +148,18 @@ export default async function SessionReviewPage({ params }: { params: Promise<{ 
             {ar.sessions.states[session.state]}
           </span>
           {session.state !== 'draft' && (other as { user_code: string } | null)?.user_code && (
-            <span className="mr-2">{isReciter ? `${ar.sessions.from}: ${(other as { user_code: string }).user_code}` : `${ar.sessions.to}: ${(other as { user_code: string }).user_code}`}</span>
+            <span className="mr-2">
+              {isReciter
+                ? `${ar.sessions.from}: ${alias?.name ?? (other as { user_code: string }).user_code}`
+                : `${ar.sessions.to}: ${alias?.name ?? (other as { user_code: string }).user_code}`}
+            </span>
           )}
         </p>
+        {(session.range_start || session.range_end) && (
+          <p className="text-xs text-ink/60">
+            {ar.sessions.rangeTitle}: {rangeLocation(session.range_start)} — {rangeLocation(session.range_end)}
+          </p>
+        )}
       </header>
 
       {counts.size > 0 && (
@@ -144,6 +186,7 @@ export default async function SessionReviewPage({ params }: { params: Promise<{ 
             const type = typeById.get(e.error_type_id);
             const subtype = e.subtype_id ? subtypeById.get(e.subtype_id) : null;
             const [chapterId, verseNumber] = w.verse_key.split(':').map(Number);
+            const segment = segmentByVerse.get(w.verse_key);
             return (
               <li key={i} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                 <div className="min-w-0">
@@ -160,6 +203,12 @@ export default async function SessionReviewPage({ params }: { params: Promise<{ 
                     </span>
                   )}
                   {subtype && <span className="text-xs text-ink/70">{subtype.name_ar}</span>}
+                  <VerseAudioButtons
+                    verseKey={w.verse_key}
+                    studentUrl={studentAudioUrl}
+                    startMs={segment?.start_ms ?? null}
+                    endMs={segment?.end_ms ?? null}
+                  />
                   <Link href={`/mushaf/session/${session.id}/${w.page}`} className="text-xs font-bold text-amber-brand hover:underline">
                     {ar.sessions.openPage} {toArabicDigits(w.page)}
                   </Link>
@@ -201,4 +250,10 @@ function WordWithMarks({
       )}
     </span>
   );
+}
+
+function rangeLocation(location: string | null | undefined) {
+  if (!location) return '—';
+  const [surah, verse] = location.split(':');
+  return `${surah}:${verse}`;
 }
