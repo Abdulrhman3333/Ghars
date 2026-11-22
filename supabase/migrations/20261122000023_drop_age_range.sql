@@ -1,9 +1,18 @@
 -- 0023 · remove the unused age-range field from profiles and signup.
 
+update public.error_subtypes
+set name_ar = 'تشكيل'
+where code = 'vowel_form'
+  and error_type_id = (
+    select id from public.error_types where code = 'harakat_errors'
+  );
+
 revoke select (id, auth_user_id, user_code, preferred_contact, age_range, register_date, created_at, updated_at)
   on public.users from authenticated;
 
-create or replace view public.v_users_admin as
+drop view public.v_users_admin;
+
+create view public.v_users_admin as
 select id, auth_user_id, user_code, name, email, phone, preferred_contact,
        register_date, created_at, updated_at
 from public.users
