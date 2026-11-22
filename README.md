@@ -36,11 +36,14 @@ scripts/snapshot-quran.mjs
 ### 1. Requirements
 
 - Node.js 20 or newer
-- A Supabase project (hosted, or the Supabase CLI for local development)
+- Docker Desktop running
+- Supabase CLI (installed as a pinned project dev dependency)
 
 ### 2. Environment variables
 
-Copy `.env.example` to `.env.local` and fill in:
+For local development, the setup below creates `.env.development.local` using the local Supabase URL and anon key. It leaves any existing `.env.local` untouched and does not connect to production.
+
+For a hosted environment, copy `.env.example` to `.env.local` and fill in:
 
 | Variable | Where to find it |
 | --- | --- |
@@ -49,17 +52,23 @@ Copy `.env.example` to `.env.local` and fill in:
 
 The service-role key is **not** used by the app. Keep it out of the repository.
 
-### 3. Database
+### 3. Local Supabase database
 
-Apply the migrations in filename order (the Supabase CLI does this with `supabase db push`). Then load the reference data and the Quran snapshot:
+Run these commands from the repository root:
 
 ```bash
-supabase db push                       # or run supabase/migrations/*.sql in order
-# run supabase/seed.sql in the SQL editor (or psql)
-# run supabase/seed/quran_snapshot.sql  (≈5 MB; too large for the CLI seed step)
+npm install
+npm run db:start
+npm run db:reset
+npm run db:env
+npm run dev
 ```
 
-To regenerate the Quran snapshot from quran.com: `npm run snapshot:quran`.
+`npm run db:reset` resets **only the local database**, applies all migrations, and loads the reference data, Quran snapshot, and demo accounts. It can be run again to return to a clean test fixture. Do not add `--remote` to local commands.
+
+Use `npm run db:stop` when finished; it stops the local services without deleting their data. To regenerate the Quran snapshot from quran.com: `npm run snapshot:quran`.
+
+For intentional hosted migrations, link the correct Supabase project and explicitly target the remote database. Never use the local reset command against a hosted project.
 
 ### 4. First admin
 
@@ -72,16 +81,9 @@ To regenerate the Quran snapshot from quran.com: `npm run snapshot:quran`.
 
    The first admin grant needs no existing admin. After that, only admins can grant roles, and they do it from `/admin/users`.
 
-### 5. Run it
-
-```bash
-npm install
-npm run dev
-```
-
 ## Demo data
 
-`supabase/seed/demo.sql` creates a full demo population (run it in the SQL editor; it skips itself if the sessions already exist — it is safe to re-run on a partially seeded project, but a fully seeded one does nothing):
+`npm run db:reset` loads `supabase/seed/demo.sql` into the local database, grants the local T1 demo account admin access for E2E tests, and creates `.env.test.local` if it does not already exist. These fixtures are intended for local testing only:
 
 - **18 accounts** · `demo-t1`, `demo-t2`, `demo-examiner`, `demo-x01…x15` — all `@ghars-demo.local`, shared password `GharsDemo#2026` (demo-only; change before any real use). Codes and flows are listed in `.env.test.local`.
 - **Certification chains**: T1 holds juz' 1–3, T2 holds 1–2; S8/S9 passed under them; x13 passed under S9 (lineage depth 2 — demonstrates the derived-teacher and lineage-tree design).
@@ -101,7 +103,7 @@ High privacy by default — **no user sees anyone's name**:
 
 ## Supabase MCP (opencode)
 
-opencode connects to the hosted Supabase MCP server for project `wleatytietkgtooyxuxw` (configured in `opencode.json`). No keys are stored in the repository. On first use, opencode asks you to authorize the connection in your browser.
+opencode connects to the hosted Supabase MCP server for project `bkrskhogyonyqtzvdsdr` (configured in `opencode.json`). No keys are stored in the repository. On first use, opencode asks you to authorize the connection in your browser.
 
 ## Scripts
 
@@ -111,6 +113,10 @@ opencode connects to the hosted Supabase MCP server for project `wleatytietkgtoo
 | `npm run build` | Production build (also type-checks) |
 | `npm run typecheck` | `tsc --noEmit` in strict mode |
 | `npm test` | Unit tests (Vitest) |
+| `npm run db:start` / `npm run db:stop` | Start or stop local Supabase |
+| `npm run db:reset` | Recreate local DB, apply migrations, and seed test data |
+| `npm run db:env` | Write local-only Supabase client settings for Next.js |
+| `npm run test:db` | Run database assertions against the local Supabase DB |
 | `npm run snapshot:quran` | Regenerates `supabase/seed/quran_snapshot.sql` |
 
 ## Testing
@@ -120,24 +126,25 @@ Three layers:
 | Layer | Command | What it covers |
 | --- | --- | --- |
 | Unit | `npm test` | Mushaf layout model, mark planners, validation |
-| Database | `npm run test:db` (needs `DATABASE_URL`) | State machines, RLS privacy, sessions and repeat counts, invites, function privileges. Runs in one transaction and rolls back. |
+| Database | `npm run test:db` (local Supabase must be running) | State machines, RLS privacy, sessions and repeat counts, invites, function privileges. Runs in one transaction and rolls back. |
 | End-to-end | `npm run test:e2e` | Real browser flows: auth, profile, Mushaf marking, a two-account recitation session, admin access |
 
 **Local walkthrough**
 
-1. Start the app: `npm run dev` (or build and `npm start`). The app uses the project in `.env.local`.
-2. In another terminal, run `npm run test:e2e`. The test accounts are in `.env.test.local` (gitignored). Change their passwords after first use.
-3. Sign in yourself as `GHARS_ADMIN_EMAIL` to try the admin dashboard, and as the student and teacher to try the flows.
+1. Start Supabase, reset/seed the local DB, and create `.env.development.local` using the commands in Setup.
+2. Start the app with `npm run dev`.
+3. In another terminal, run `npm run test:db` or `npm run test:e2e`. The E2E test accounts are in `.env.test.local` (gitignored). Change their passwords after first use.
+4. Sign in as a seeded demo teacher/student to try the flows. Demo credentials are for local use only.
 
 **Cleanup after the session test:** each run leaves one accepted test session between the student and teacher accounts. To remove the test data:
 
 ```sql
 delete from public.mushaf_sessions
-where reciter_id = (select id from public.users where email = 'ghars.teacher@example.com')
-  and listener_id = (select id from public.users where email = 'ghars.student@example.com');
+where reciter_id = (select id from public.users where email = 'demo-t1@ghars-demo.local')
+  and listener_id = (select id from public.users where email = 'demo-x01@ghars-demo.local');
 ```
 
-Use a separate Supabase project for testing before any real users join. The end-to-end tests write to whatever project `.env.local` points to.
+The local Supabase stack is isolated from hosted projects. E2E tests use `.env.development.local` created by `npm run db:env`; do not override it with a production URL.
 
 ## Business rules (where they are enforced)
 

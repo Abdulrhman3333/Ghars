@@ -10,7 +10,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "test:db": "psql \"$DATABASE_URL\" -v ON_ERROR_STOP=1 -f supabase/tests/database.test.sql",
+    "db:start": "supabase start",
+    "db:stop": "supabase stop",
+    "db:reset": "supabase db reset --yes && supabase db query --file supabase/seed/quran_snapshot.sql && supabase db query --file supabase/seed/demo.sql && supabase db query --file supabase/seed/local_test_admin.sql && node scripts/write-local-test-env.mjs",
+    "db:env": "node scripts/write-local-supabase-env.mjs",
+    "test:db": "supabase db query --file supabase/tests/database.test.sql",
     "snapshot:quran": "node scripts/snapshot-quran.mjs"
   },
   "dependencies": {
@@ -28,6 +32,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "supabase": "3.2.0",
     "tailwindcss": "^4.1.0",
     "typescript": "^5.6.0",
     "vitest": "^2.1.9"

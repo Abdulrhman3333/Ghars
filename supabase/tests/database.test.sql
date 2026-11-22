@@ -1,7 +1,7 @@
 -- Database logic tests (state machines, RLS privacy, sessions, repeat counting, invites, hardening).
 -- Everything runs in one transaction that is rolled back, so no test data is kept.
--- Run locally against a Supabase instance:
---   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/database.test.sql
+-- Run against the local Supabase stack:
+--   npm run test:db
 -- A failing check raises "FAILED: <label>" and stops the run.
 
 begin;
@@ -336,10 +336,10 @@ begin
   perform pg_temp.expect_fail(format('select public.respond_to_session(%L, true)', v_s1),
     'listener cannot accept its own session');
 
-  -- the reciter sees nothing until approval
+  -- the reciter may review marks once the listener has sent the session
   perform pg_temp.act('R');
   select count(*) into n from public.mushaf_errors where session_id = v_s1;
-  perform pg_temp.ok_if(n = 0, 'reciter cannot see marks of a session not yet accepted');
+  perform pg_temp.ok_if(n = 1, 'reciter can review marks while deciding whether to accept');
   select public.respond_to_session(v_s1, true) into v_state;
   perform pg_temp.ok_if(v_state = 'accepted', 'reciter accepts the session');
   select count(*) into n from public.mushaf_errors where session_id = v_s1;
@@ -373,7 +373,7 @@ begin
     where reciter_id = pg_temp.f('R') and location = '2:255:1' and error_type_id = v_talq;
   perform pg_temp.ok_if(v_cnt = 2, 'repeat count counts accepted sessions only (expected 2)');
 
-  -- a pending session's marks are invisible to the reciter (second check, separate session)
+  -- pending marks remain available for the reciter's review (second session)
   perform pg_temp.act('L');
   insert into public.mushaf_sessions (reciter_id, listener_id)
     values (pg_temp.f('R'), pg_temp.f('L')) returning id into v_s4;
@@ -382,7 +382,7 @@ begin
   select public.send_session(v_s4) into v_state;
   perform pg_temp.act('R');
   select count(*) into n from public.mushaf_errors where session_id = v_s4;
-  perform pg_temp.ok_if(n = 0, 'pending marks stay hidden from the reciter (second session)');
+  perform pg_temp.ok_if(n = 1, 'pending marks are visible to the reciter (second session)');
 
   -- drafts are the listener's private work: the reciter must not see them
   perform pg_temp.act('L');
@@ -411,6 +411,140 @@ begin
   perform pg_temp.act('X');
   select count(id) into n from public.users where id = pg_temp.f('R');
   perform pg_temp.ok_if(n = 0, 'strangers cannot see the reciter contact details');
+  perform pg_temp.as_postgres();
+end $$;
+
+-- ============ 5b. reciter-submitted sessions and word-linked corrections ============
+do $$
+declare
+  v_talq smallint;
+  v_direct uuid;
+  v_public uuid;
+  v_state text;
+  v_code text;
+  n int;
+begin
+  perform pg_temp.as_postgres();
+  select id into v_talq from public.error_types where code = 'talqeen';
+
+  -- A student may submit directly to a certified teacher, but not to an
+  -- account whose teacher eligibility is not derived from a passed juz.
+  perform pg_temp.act('S');
+  perform pg_temp.expect_fail(
+    format(
+      'insert into public.mushaf_sessions (reciter_id, listener_id, delivery_mode, session_flow) values (%L,%L,%L,%L)',
+      pg_temp.f('S'), pg_temp.f('T2'), 'direct', 'reciter_review'
+    ),
+    'a reciter cannot target a non-certified direct reviewer'
+  );
+  insert into public.mushaf_sessions (
+    reciter_id, listener_id, delivery_mode, session_flow, start_page
+  ) values (
+    pg_temp.f('S'), pg_temp.f('T'), 'direct', 'reciter_review', 255
+  ) returning id into v_direct;
+  insert into public.session_audio_recordings (
+    session_id, reciter_id, storage_path, media_type, duration_seconds
+  ) values (
+    v_direct, pg_temp.f('S'),
+    pg_temp.auth_of('S')::text || '/session-audio/' || v_direct::text || '/recitation.webm',
+    'audio/webm', 60
+  );
+  perform pg_temp.act('T');
+  select count(*) into n from public.mushaf_sessions where id = v_direct;
+  perform pg_temp.ok_if(n = 0, 'direct reviewer cannot see a reciter draft before submission');
+  select count(*) into n from public.session_audio_recordings where session_id = v_direct;
+  perform pg_temp.ok_if(n = 0, 'direct reviewer cannot hear audio before submission');
+
+  perform pg_temp.act('S');
+  select public.submit_recitation_session(v_direct) into v_state;
+  perform pg_temp.ok_if(v_state = 'awaiting_teacher_review', 'reciter can submit a recorded direct session');
+
+  perform pg_temp.act('T');
+  select start_page into n from public.mushaf_sessions where id = v_direct;
+  perform pg_temp.ok_if(n = 255, 'session keeps the page where recitation began');
+  select public.start_session_review(v_direct) into v_state;
+  perform pg_temp.ok_if(v_state = 'teacher_review', 'assigned certified teacher can begin review');
+  insert into public.mushaf_errors (
+    session_id, reciter_id, marker_id, location, error_type_id
+  ) values (
+    v_direct, pg_temp.f('S'), pg_temp.f('T'), '2:255:6', v_talq
+  );
+  insert into public.session_word_corrections (
+    session_id, reciter_id, marker_id, location, storage_path, media_type, duration_seconds, note
+  ) values (
+    v_direct, pg_temp.f('S'), pg_temp.f('T'), '2:255:6',
+    pg_temp.auth_of('T')::text || '/session-corrections/' || v_direct::text || '/word-1.webm',
+    'audio/webm', 8, 'انتبه إلى نطق الكلمة'
+  );
+  select count(*) into n
+  from public.session_word_corrections
+  where session_id = v_direct;
+  perform pg_temp.ok_if(n = 1, 'teacher can save a voice correction linked to one word');
+
+  -- The reciter does not see teacher feedback until the review is returned.
+  perform pg_temp.act('S');
+  select count(*) into n from public.session_word_corrections where session_id = v_direct;
+  perform pg_temp.ok_if(n = 0, 'word corrections stay hidden while the teacher is reviewing');
+  select count(*) into n from public.mushaf_errors where session_id = v_direct;
+  perform pg_temp.ok_if(n = 0, 'review marks stay hidden until the teacher returns the session');
+  perform pg_temp.expect_fail(
+    format('select public.return_session_to_reciter(%L)', v_direct),
+    'reciter cannot return a session as if they were the teacher'
+  );
+
+  perform pg_temp.act('T');
+  select public.return_session_to_reciter(v_direct) into v_state;
+  perform pg_temp.ok_if(v_state = 'returned', 'teacher can return the reviewed session');
+  perform pg_temp.act('S');
+  select count(*) into n from public.session_word_corrections where session_id = v_direct;
+  perform pg_temp.ok_if(n = 1, 'reciter can hear word corrections after the session is returned');
+  select count(*) into n from public.mushaf_errors where session_id = v_direct;
+  perform pg_temp.ok_if(n = 1, 'reciter can see teacher marks after the session is returned');
+
+  -- Public work is visible only in the certified-teacher queue and one
+  -- eligible teacher claims it atomically.
+  perform pg_temp.as_postgres();
+  insert into public.progress (student_id, juz_number, state)
+  values (pg_temp.f('L'), 2, 'passed');
+
+  perform pg_temp.act('S');
+  insert into public.mushaf_sessions (
+    reciter_id, listener_id, delivery_mode, session_flow, start_page
+  ) values (
+    pg_temp.f('S'), null, 'public', 'reciter_review', 2
+  ) returning id into v_public;
+  insert into public.session_audio_recordings (
+    session_id, reciter_id, storage_path, media_type, duration_seconds
+  ) values (
+    v_public, pg_temp.f('S'),
+    pg_temp.auth_of('S')::text || '/session-audio/' || v_public::text || '/public-recitation.webm',
+    'audio/webm', 60
+  );
+  select public.submit_recitation_session(v_public) into v_state;
+
+  perform pg_temp.act('T2');
+  select count(*) into n from public.mushaf_sessions where id = v_public;
+  perform pg_temp.ok_if(n = 0, 'non-certified users cannot browse public sessions');
+  perform pg_temp.expect_fail(
+    format('select public.start_session_review(%L)', v_public),
+    'non-certified users cannot claim public sessions'
+  );
+
+  perform pg_temp.act('L');
+  select count(*) into n from public.mushaf_sessions where id = v_public;
+  perform pg_temp.ok_if(n = 1, 'certified teachers can see the unclaimed public queue');
+  select user_code into v_code from public.users where id = pg_temp.f('S');
+  perform pg_temp.ok_if(v_code is not null, 'eligible public reviewers see the submitter code, not their name');
+  perform pg_temp.expect_fail(
+    format('select name from public.users where id = %L', pg_temp.f('S')),
+    'eligible public reviewers still cannot read submitter names'
+  );
+  select public.start_session_review(v_public) into v_state;
+  perform pg_temp.ok_if(v_state = 'teacher_review', 'certified teacher can claim a public session');
+
+  perform pg_temp.act('T2');
+  select count(*) into n from public.mushaf_sessions where id = v_public;
+  perform pg_temp.ok_if(n = 0, 'claimed public session leaves the shared queue');
   perform pg_temp.as_postgres();
 end $$;
 
@@ -564,6 +698,21 @@ begin
     'signed-in users can call is_admin() (used by RLS)');
   perform pg_temp.ok_if(has_function_privilege('authenticated', 'public.get_lineage_tree(uuid)', 'EXECUTE'),
     'signed-in users can call get_lineage_tree()');
+  perform pg_temp.ok_if(has_function_privilege('authenticated', 'public.submit_recitation_session(uuid)', 'EXECUTE'),
+    'signed-in users can submit their own recitation session');
+  perform pg_temp.ok_if(has_function_privilege('authenticated', 'public.start_session_review(uuid)', 'EXECUTE'),
+    'signed-in users can start a session review');
+  perform pg_temp.ok_if(has_function_privilege('authenticated', 'public.return_session_to_reciter(uuid)', 'EXECUTE'),
+    'signed-in users can return a reviewed session');
+  perform pg_temp.ok_if(not has_function_privilege('anon', 'public.submit_recitation_session(uuid)', 'EXECUTE'),
+    'anonymous users cannot submit a recitation session');
+  perform pg_temp.ok_if(not has_function_privilege('anon', 'private.is_certified_teacher(uuid)', 'EXECUTE'),
+    'anonymous users cannot call the teacher eligibility helper');
+  perform pg_temp.ok_if(not has_table_privilege('anon', 'public.session_word_corrections', 'SELECT,INSERT,UPDATE,DELETE'),
+    'anonymous users have no access to session word corrections');
+  perform pg_temp.ok_if(has_table_privilege('authenticated', 'public.session_word_corrections', 'SELECT,INSERT,DELETE')
+    and not has_table_privilege('authenticated', 'public.session_word_corrections', 'UPDATE'),
+    'authenticated users receive only the intended word-correction table privileges');
   perform pg_temp.ok_if(has_function_privilege('authenticated', 'public.my_profile()', 'EXECUTE'),
     'signed-in users can call my_profile()');
   perform pg_temp.ok_if(not has_function_privilege('anon', 'public.my_profile()', 'EXECUTE'),
