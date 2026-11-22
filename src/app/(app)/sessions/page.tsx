@@ -132,11 +132,16 @@ export default async function SessionsPage({
         <Group title={ar.sessions.incoming}>
           {incoming.map((s) => (
             <Item key={s.id} date={s.session_date} who={`${ar.sessions.from}: ${aliasOf.get(s.listener_id) ?? codeOf.get(s.listener_id) ?? ''}`} reviewHref={`/mushaf/session/${s.id}/review`}>
-              <form action={respondToSession} className="flex gap-2">
-                <input type="hidden" name="sessionId" value={s.id} />
-                <button name="accept" value="true" className="btn-primary px-3 py-1.5 text-xs">{ar.sessions.accept}</button>
-                <button name="accept" value="false" className="btn-secondary px-3 py-1.5 text-xs">{ar.sessions.reject}</button>
-              </form>
+              <div className="flex flex-wrap gap-2">
+                <Link href={`/mushaf/session/${s.id}/1`} className="btn-secondary px-3 py-1.5 text-xs">
+                  {ar.sessions.audio.recordFromList}
+                </Link>
+                <form action={respondToSession} className="flex gap-2">
+                  <input type="hidden" name="sessionId" value={s.id} />
+                  <button name="accept" value="true" className="btn-primary px-3 py-1.5 text-xs">{ar.sessions.accept}</button>
+                  <button name="accept" value="false" className="btn-secondary px-3 py-1.5 text-xs">{ar.sessions.reject}</button>
+                </form>
+              </div>
             </Item>
           ))}
         </Group>
@@ -163,7 +168,12 @@ export default async function SessionsPage({
       <Group title={ar.sessions.received}>
         {received.map((s) => (
           <Item key={s.id} date={s.session_date} who={`${ar.sessions.from}: ${aliasOf.get(s.listener_id) ?? codeOf.get(s.listener_id) ?? ''}`} rangeStart={s.range_start} rangeEnd={s.range_end} reviewHref={`/mushaf/session/${s.id}/review`}>
-            <StateBadge state={s.state} />
+            <div className="flex flex-wrap items-center gap-2">
+              <Link href={`/mushaf/session/${s.id}/1`} className="btn-secondary px-3 py-1.5 text-xs">
+                {ar.sessions.audio.recordFromList}
+              </Link>
+              <StateBadge state={s.state} />
+            </div>
           </Item>
         ))}
       </Group>

@@ -9,7 +9,6 @@ export default async function HomePage() {
   const me = await getCurrentProfile();
   const supabase = await createClient();
 
-  // the user always sees their own name (privacy: names are private to everyone else)
   const [profileRes, passedRes] = await Promise.all([
     supabase.rpc('my_profile'),
     supabase
@@ -25,14 +24,11 @@ export default async function HomePage() {
   const active: Card[] = [
     { ...ar.home.mushaf, href: '/mushaf/1' },
     { ...ar.home.sessions, href: '/sessions' },
-    { ...ar.home.teacher, href: '/teacher' },
-    { ...ar.home.stats, href: '/stats' },
-    { ...ar.home.exams, href: '/exams' },
-    { ...ar.home.commonErrors, href: '/common-errors' },
-    { ...ar.home.resources, href: '/resources' },
-    { ...ar.home.profileCard, href: '/profile' },
+    { ...ar.home.settings, href: '/profile' },
   ];
-  if (isCertified) active.splice(2, 0, { ...ar.home.students, href: '/students' });
+  if (isCertified) {
+    active.push({ ...ar.home.publicSessions, href: '/sessions?public=1' });
+  }
 
   return (
     <div className="space-y-8">

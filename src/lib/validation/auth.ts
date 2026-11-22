@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import ar from '@/messages/ar.json';
-import { AGE_RANGES, CONTACT_METHODS, PASSWORD_MIN_LENGTH } from '@/lib/config';
+import { CONTACT_METHODS, PASSWORD_MIN_LENGTH } from '@/lib/config';
 import { toAsciiDigits } from '@/lib/utils';
 
 const e = ar.auth.errors;
@@ -26,12 +26,9 @@ const password = z
   .max(72, e.passwordLong);
 
 const preferredContact = z.enum(CONTACT_METHODS, { errorMap: () => ({ message: e.contactInvalid }) });
-const ageRange = z.enum(AGE_RANGES, { errorMap: () => ({ message: e.ageInvalid }) });
-
 export const registerSchema = z
   .object({
     email,
-    age_range: ageRange,
     password,
     confirmPassword: z.string(),
   })
@@ -61,7 +58,6 @@ export const profileSchema = z.object({
   name,
   phone,
   preferred_contact: preferredContact,
-  age_range: ageRange,
 });
 
 export const userCodeSchema = z

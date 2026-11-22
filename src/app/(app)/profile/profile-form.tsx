@@ -3,7 +3,7 @@
 import { useActionState } from 'react';
 import ar from '@/messages/ar.json';
 import { updateProfile } from '@/lib/actions/profile';
-import { AGE_RANGES, CONTACT_METHODS } from '@/lib/config';
+import { CONTACT_METHODS } from '@/lib/config';
 import { FormMessage } from '@/components/form-feedback';
 import type { ActionState, Profile } from '@/types';
 
@@ -35,15 +35,6 @@ export function ProfileForm({ profile }: { profile: Profile }) {
         <select id="preferred_contact" name="preferred_contact" defaultValue={profile.preferred_contact} className="field-input">
           {CONTACT_METHODS.map((m) => (
             <option key={m} value={m}>{ar.auth.contactMethods[m]}</option>
-          ))}
-        </select>
-      </div>
-
-      <div>
-        <label htmlFor="age_range" className="field-label">{ar.auth.ageRange}</label>
-        <select id="age_range" name="age_range" defaultValue={profile.age_range} className="field-input">
-          {AGE_RANGES.map((a) => (
-            <option key={a} value={a}>{ar.auth.ageRanges[a]}</option>
           ))}
         </select>
       </div>

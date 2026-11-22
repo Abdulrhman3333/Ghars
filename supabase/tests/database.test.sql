@@ -24,7 +24,7 @@ begin
   ) values (
     v_auth, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
     'fx_' || replace(v_auth::text, '-', '') || '@test.local', '', now(),
-    jsonb_build_object('name', p_name, 'age_range', '25_34', 'preferred_contact', 'whatsapp'),
+    jsonb_build_object('name', p_name, 'preferred_contact', 'whatsapp'),
     '{}'::jsonb, now(), now(), '', '', '', '', '', '', false, false
   );
   select id into v_profile from public.users where auth_user_id = v_auth;

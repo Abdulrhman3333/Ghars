@@ -24,7 +24,6 @@ describe('userCodeSchema', () => {
 describe('registerSchema', () => {
   const valid = {
     email: 'user@example.com',
-    age_range: '25_34',
     password: 'secret123',
     confirmPassword: 'secret123',
   };
@@ -36,10 +35,6 @@ describe('registerSchema', () => {
   it('rejects mismatched passwords', () => {
     const r = registerSchema.safeParse({ ...valid, confirmPassword: 'other123' });
     expect(r.success).toBe(false);
-  });
-
-  it('rejects an unknown age range', () => {
-    expect(registerSchema.safeParse({ ...valid, age_range: '99' }).success).toBe(false);
   });
 
   it('requires a password of at least 8 characters', () => {

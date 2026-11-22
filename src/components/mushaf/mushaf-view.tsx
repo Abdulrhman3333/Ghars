@@ -67,19 +67,21 @@ export function MushafView(props: Props) {
   const router = useRouter();
 
   const typeById = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
-  const quickSubtypes = useMemo(
-    () => subtypes.filter((subtype) => subtype.is_quick).slice(0, 5),
-    [subtypes],
+  const quickTypes = useMemo(
+    () => {
+      const priority = ['tanbeeh', 'talqeen', 'harakat_errors', 'tajweed'];
+      return priority
+        .map((code) => types.find((type) => type.code === code))
+        .filter((type): type is ErrorType => type !== undefined);
+    },
+    [types],
   );
-  const tajweed = types.find((t) => t.code === 'tajweed');
-  const defaultTool: Tool = types[0]?.id ?? 'erase';
+  const defaultTool: Tool = quickTypes[0]?.id ?? types[0]?.id ?? 'erase';
 
   const [rows, setRows] = useState<MarkRow[]>(initialMarks);
   const rowsRef = useRef<MarkRow[]>(initialMarks);
   const [tool, setTool] = useState<Tool>(defaultTool);
   const [subtypeId, setSubtypeId] = useState<number | null>(null);
-  /* kind chosen inside the letter modal; deliberately starts empty on every long press
-     so the previously selected kind is never applied automatically */
   const [modalTool, setModalTool] = useState<Tool | null>(null);
   const [modalSubtype, setModalSubtype] = useState<number | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -191,8 +193,8 @@ export function MushafView(props: Props) {
       pressLong.current = true;
       if (navigator.vibrate) navigator.vibrate(10);
       if (item.location.startsWith('1:1:')) return flashBanner(ar.mushaf.bismillahBlocked);
-      setModalTool(null);
-      setModalSubtype(null);
+      setModalTool(tool);
+      setModalSubtype(subtypeId);
       setModal({ location: item.location, text: item.text });
     }, LONG_PRESS_MS);
   }
@@ -365,38 +367,35 @@ export function MushafView(props: Props) {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {quickSubtypes.map((subtype) => {
-            const type = typeById.get(subtype.error_type_id);
-            return (
+          {quickTypes.map((type) => (
             <button
-              key={subtype.id}
+              key={type.id}
               type="button"
-              aria-pressed={tool === subtype.error_type_id && subtypeId === subtype.id}
+              aria-pressed={tool === type.id}
               onClick={() => {
-                setTool(subtype.error_type_id);
-                setSubtypeId(subtype.id);
+                setTool(type.id);
+                setSubtypeId(
+                  type.code === 'harakat_errors'
+                    ? subtypes.find((subtype) =>
+                        subtype.error_type_id === type.id && subtype.code === 'vowel_form',
+                      )?.id ?? null
+                    : null,
+                );
               }}
               className="flex items-center gap-1 rounded-lg border border-sand bg-white px-2.5 py-1.5 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-amber-brand"
             >
-              <span className="block h-3 w-3 rounded-full" style={{ background: type?.color_hex ?? '#475569' }} />
-              {subtype.name_ar}
+              <span className="block h-3 w-3 rounded-full" style={{ background: type.color_hex }} />
+              {type.code === 'harakat_errors'
+                ? ar.mushaf.harakat
+                : type.name_ar}
             </button>
-            );
-          })}
+          ))}
           <button
             type="button"
             onClick={() => setAdvancedOpen(true)}
             className="rounded-lg border border-gold bg-card px-2.5 py-1.5 text-xs font-bold text-gold-dark"
           >
             {ar.mushaf.advancedErrors}
-          </button>
-          <button
-            type="button"
-            aria-pressed={tool === 'erase'}
-            onClick={() => setTool('erase')}
-            className="rounded-lg border border-sand bg-white px-2 py-1 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-amber-brand"
-          >
-            {ar.mushaf.erase}
           </button>
           {busy && <span className="text-xs text-ink/50">{ar.mushaf.saving}</span>}
         </div>
@@ -523,26 +522,17 @@ export function MushafView(props: Props) {
                   {t.name_ar}
                 </button>
               ))}
-              <button
-                type="button"
-                disabled={!editable}
-                aria-pressed={modalTool === 'erase'}
-                onClick={() => setModalTool('erase')}
-                className="rounded-lg border border-sand bg-white px-2 py-1 text-xs font-bold text-gold-dark disabled:opacity-60 aria-pressed:ring-2 aria-pressed:ring-amber-brand"
-              >
-                {ar.mushaf.erase}
-              </button>
             </div>
-            {modalTool !== null && tajweed && modalTool === tajweed.id && (
+            {modalTool !== null && subtypes.some((subtype) => subtype.error_type_id === modalTool) && (
               <select
-                aria-label={ar.mushaf.tajweedSubtype}
+                aria-label={ar.mushaf.advancedErrors}
                 value={modalSubtype ?? ''}
                 onChange={(e) => setModalSubtype(e.target.value ? Number(e.target.value) : null)}
                 className="field-input mx-auto w-auto py-1 text-xs"
               >
                 <option value="">{ar.mushaf.anySubtype}</option>
                 {subtypes
-                  .filter((s) => s.error_type_id === tajweed.id)
+                  .filter((s) => s.error_type_id === modalTool)
                   .map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name_ar}

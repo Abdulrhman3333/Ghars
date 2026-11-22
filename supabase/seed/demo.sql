@@ -32,7 +32,7 @@ begin
   select
     gen_random_uuid(), '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
     d.email, extensions.crypt(v_pass, extensions.gen_salt('bf')), now(),
-    jsonb_build_object('name', d.name, 'age_range', '25_34', 'preferred_contact', 'whatsapp'),
+    jsonb_build_object('name', d.name, 'preferred_contact', 'whatsapp'),
     '{"provider":"email","providers":["email"]}'::jsonb, now() - interval '30 days', now(),
     '', '', '', '', '', '', false, false
   from (values ('demo-t1@ghars-demo.local',   'يوسف الأنصاري'),

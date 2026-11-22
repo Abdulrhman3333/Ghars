@@ -71,7 +71,7 @@ join (values
   ('rulings_errors',
     'leave_sakt','عدم تحقيق السكت في مواضعه',5,false),
   ('harakat_errors',
-    'vowel_form','تشكيل: خطأ في الفتحة أو الضمة أو الكسرة',1,true),
+    'vowel_form','تشكيل',1,true),
   ('harakat_errors',
     'last_word_vowel','تغيير الحركة في آخر الكلمة',2,false),
   ('harakat_errors',

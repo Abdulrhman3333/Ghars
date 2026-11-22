@@ -1,4 +1,4 @@
-import type { AgeRange, ContactMethod } from '@/lib/config';
+import type { ContactMethod } from '@/lib/config';
 
 /** Mirrors public.users (see supabase/migrations/…0001). */
 export type Profile = {
@@ -9,7 +9,6 @@ export type Profile = {
   email: string;
   phone: string | null;
   preferred_contact: ContactMethod;
-  age_range: AgeRange;
   register_date: string;
 };
 

@@ -16,7 +16,6 @@ export async function updateProfile(_prev: ActionState, formData: FormData): Pro
     name: field(formData, 'name'),
     phone: field(formData, 'phone'),
     preferred_contact: field(formData, 'preferred_contact'),
-    age_range: field(formData, 'age_range'),
   });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? ar.common.unexpected };
@@ -34,7 +33,6 @@ export async function updateProfile(_prev: ActionState, formData: FormData): Pro
       name: parsed.data.name,
       phone: parsed.data.phone || null,
       preferred_contact: parsed.data.preferred_contact,
-      age_range: parsed.data.age_range,
     })
     .eq('auth_user_id', user.id);
 

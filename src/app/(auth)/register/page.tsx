@@ -4,7 +4,6 @@ import Link from 'next/link';
 import { useActionState } from 'react';
 import ar from '@/messages/ar.json';
 import { register } from '@/lib/actions/auth';
-import { AGE_RANGES } from '@/lib/config';
 import { FormMessage } from '@/components/form-feedback';
 import type { ActionState } from '@/types';
 
@@ -21,17 +20,6 @@ export default function RegisterPage() {
         <label htmlFor="email" className="field-label">{ar.auth.email}</label>
         <input id="email" name="email" type="email" dir="ltr" autoComplete="email" required className="field-input" />
         <p className="mt-1 text-xs text-ink/60">{ar.auth.emailHint}</p>
-      </div>
-
-      <div>
-        <label htmlFor="age_range" className="field-label">{ar.auth.ageRange}</label>
-        <select id="age_range" name="age_range" required defaultValue="" className="field-input">
-          <option value="" disabled>{ar.auth.selectPlaceholder}</option>
-          {AGE_RANGES.map((a) => (
-            <option key={a} value={a}>{ar.auth.ageRanges[a]}</option>
-          ))}
-        </select>
-        <p className="mt-1 text-xs text-ink/60">{ar.auth.ageRangeHint}</p>
       </div>
 
       <div>

@@ -22,7 +22,6 @@ function field(formData: FormData, key: string) {
 export async function register(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const parsed = registerSchema.safeParse({
     email: field(formData, 'email'),
-    age_range: field(formData, 'age_range'),
     password: field(formData, 'password'),
     confirmPassword: field(formData, 'confirmPassword'),
   });
@@ -38,9 +37,6 @@ export async function register(_prev: ActionState, formData: FormData): Promise<
     password: v.password,
     options: {
       emailRedirectTo: `${origin}/auth/confirm?next=/home`,
-      data: {
-        age_range: v.age_range,
-      },
     },
   });
 
