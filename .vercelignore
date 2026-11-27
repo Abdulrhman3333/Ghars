@@ -8,6 +8,4 @@ verses_segmentation/*.wav
 !.env.example
 supabase/.branches/
 supabase/.temp/
-e2e/
-tests/
 *.log
