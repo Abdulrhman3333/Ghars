@@ -10,9 +10,16 @@ import { VerseAudioButtons } from '@/components/mushaf/verse-audio-buttons';
 
 type SessionRow = {
   id: string;
-  state: 'draft' | 'awaiting_reciter_approval' | 'accepted' | 'rejected';
+  state:
+    | 'draft'
+    | 'awaiting_reciter_approval'
+    | 'accepted'
+    | 'rejected'
+    | 'awaiting_teacher_review'
+    | 'teacher_review'
+    | 'returned';
   reciter_id: string;
-  listener_id: string;
+  listener_id: string | null;
   session_date: string;
   range_start: string | null;
   range_end: string | null;
@@ -55,15 +62,17 @@ export default async function SessionReviewPage({ params }: { params: Promise<{ 
   /* partner's user_code is readable only once the session has left draft (RLS) */
   const otherId = isReciter ? session.listener_id : session.reciter_id;
   const { data: other } =
-    session.state !== 'draft'
+    session.state !== 'draft' && otherId
       ? await supabase.from('users').select('user_code').eq('id', otherId).single()
       : { data: null as { user_code: string } | null };
-  const { data: alias } = await supabase
-    .from('person_aliases')
-    .select('name')
-    .eq('owner_id', me.id)
-    .eq('person_id', otherId)
-    .maybeSingle();
+  const { data: alias } = otherId
+    ? await supabase
+        .from('person_aliases')
+        .select('name')
+        .eq('owner_id', me.id)
+        .eq('person_id', otherId)
+        .maybeSingle()
+    : { data: null as { name: string } | null };
 
   const [typeRes, subtypeRes] = await Promise.all([
     supabase.from('error_types').select('id, name_ar, color_hex').order('sort'),
@@ -101,6 +110,23 @@ export default async function SessionReviewPage({ params }: { params: Promise<{ 
     (segmentRows ?? []).map((segment) => [segment.verse_key, segment]),
   );
 
+  const { data: correctionRows } = await supabase
+    .from('session_word_corrections')
+    .select('location, storage_path')
+    .eq('session_id', id);
+  const teacherWordUrlByLoc = new Map<string, string>();
+  if (correctionRows && correctionRows.length > 0) {
+    const signedCorrections = await Promise.all(
+      correctionRows.map(async (row) => {
+        const res = await supabase.storage.from('audio').createSignedUrl(row.storage_path, 3600);
+        return { location: row.location, url: res.data?.signedUrl ?? '' };
+      }),
+    );
+    for (const item of signedCorrections) {
+      if (item.url) teacherWordUrlByLoc.set(item.location, item.url);
+    }
+  }
+
   const locs = [...new Set((errors ?? []).map((e) => e.location))];
   const { data: words } = locs.length
     ? await supabase
@@ -132,7 +158,7 @@ export default async function SessionReviewPage({ params }: { params: Promise<{ 
   for (const e of errors ?? []) counts.set(e.error_type_id, (counts.get(e.error_type_id) ?? 0) + 1);
 
   const tone =
-    session.state === 'accepted'
+    session.state === 'accepted' || session.state === 'returned'
       ? 'bg-emerald-100 text-success'
       : session.state === 'rejected'
         ? 'bg-red-100 text-danger'
@@ -208,6 +234,7 @@ export default async function SessionReviewPage({ params }: { params: Promise<{ 
                     studentUrl={studentAudioUrl}
                     startMs={segment?.start_ms ?? null}
                     endMs={segment?.end_ms ?? null}
+                    teacherWordUrl={teacherWordUrlByLoc.get(w.location) ?? null}
                   />
                   <Link href={`/mushaf/session/${session.id}/${w.page}`} className="text-xs font-bold text-amber-brand hover:underline">
                     {ar.sessions.openPage} {toArabicDigits(w.page)}

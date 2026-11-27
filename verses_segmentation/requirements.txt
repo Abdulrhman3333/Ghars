@@ -1,0 +1,8 @@
+torch
+transformers
+sounddevice
+soundfile
+librosa
+rapidfuzz
+requests
+numpy

@@ -3,14 +3,21 @@
 import { useActionState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import ar from '@/messages/ar.json';
-import { sendSession } from '@/lib/actions/sessions';
+import { returnTeacherReview, sendSession } from '@/lib/actions/sessions';
 import { clearSessionMarkChanges, flushSessionMarkChanges, getSessionMarkChanges } from '@/lib/mushaf/local-marks';
 import type { ActionState } from '@/types';
 
 const initial: ActionState = {};
 
-export function SendSessionButton({ sessionId }: { sessionId: string }) {
-  const [state, action, pending] = useActionState(sendSession, initial);
+export function SendSessionButton({
+  sessionId,
+  sessionFlow = 'teacher_marks',
+}: {
+  sessionId: string;
+  sessionFlow?: 'teacher_marks' | 'reciter_review';
+}) {
+  const serverAction = sessionFlow === 'reciter_review' ? returnTeacherReview : sendSession;
+  const [state, action, pending] = useActionState(serverAction, initial);
   const router = useRouter();
   const syncing = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
@@ -40,7 +47,7 @@ export function SendSessionButton({ sessionId }: { sessionId: string }) {
       <input type="hidden" name="sessionId" value={sessionId} />
       <input ref={changesRef} type="hidden" name="changes" value="" />
       <button type="submit" disabled={pending} className="btn-primary px-4 py-2 text-xs">
-        {ar.sessions.send}
+        {sessionFlow === 'reciter_review' ? ar.sessions.returnReview : ar.sessions.send}
       </button>
       {state.error && <span role="alert" className="text-xs font-bold text-danger">{state.error}</span>}
     </form>

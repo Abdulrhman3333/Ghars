@@ -447,8 +447,11 @@ begin
   ) values (
     v_direct, pg_temp.f('S'),
     pg_temp.auth_of('S')::text || '/session-audio/' || v_direct::text || '/recitation.webm',
-    'audio/webm', 60
+    'audio/webm', 8
   );
+  update public.mushaf_sessions
+  set range_start = '89:1:1', range_end = '89:3:2'
+  where id = v_direct;
   perform pg_temp.act('T');
   select count(*) into n from public.mushaf_sessions where id = v_direct;
   perform pg_temp.ok_if(n = 0, 'direct reviewer cannot see a reciter draft before submission');
@@ -681,9 +684,6 @@ begin
 end $$;
 
 -- ============ 8. function privileges and RLS coverage ============
-do $$
-declare n int;
-begin
 do $$
 declare n int;
 begin

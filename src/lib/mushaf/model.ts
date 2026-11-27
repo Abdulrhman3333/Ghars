@@ -6,7 +6,7 @@
 export type Marker = 'hizb' | 'rub' | 'sajda';
 
 export type WordItem = { kind: 'word'; location: string; codeV2: string; text: string };
-export type BadgeItem = { kind: 'badge'; verseNumber: number };
+export type BadgeItem = { kind: 'badge'; verseNumber: number; verseKey: string };
 export type LineItem = WordItem | BadgeItem;
 
 export type Line =
@@ -119,7 +119,7 @@ export function buildPageModel(input: PageInput): Array<[number, Line]> {
       lastLine = w.line_number;
       const endOf = input.endLocations[w.location];
       if (endOf !== undefined) {
-        slot(lastLine).items.push({ kind: 'badge', verseNumber: endOf });
+        slot(lastLine).items.push({ kind: 'badge', verseNumber: endOf, verseKey: w.verse_key });
       }
     }
     prevEndLine = lastLine;

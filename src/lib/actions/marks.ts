@@ -50,10 +50,14 @@ export async function applyMark(input: MarkPlan): Promise<MarkResult> {
   if (plan.sessionId) {
     const { data: session } = await supabase
       .from('mushaf_sessions')
-      .select('reciter_id, state')
+      .select('reciter_id, state, session_flow')
       .eq('id', plan.sessionId)
       .single();
-    if (!session || session.state !== 'draft') return { error: ar.mushaf.sessionReadonly };
+    const canMark =
+      session &&
+      ((session.session_flow === 'teacher_marks' && session.state === 'draft') ||
+        (session.session_flow === 'reciter_review' && session.state === 'teacher_review'));
+    if (!canMark) return { error: ar.mushaf.sessionReadonly };
     reciterId = session.reciter_id;
   }
 

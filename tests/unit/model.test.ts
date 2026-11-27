@@ -86,8 +86,10 @@ describe('buildPageModel', () => {
       words: [word('2:5', 1, 2), word('2:6', 1, 3)],
       verses: [verse('2:5', 1), verse('2:6', 2)],
     });
-    expect(model.get(3)?.kind === 'words' && model.get(3)!.markers).toEqual(['hizb']);
-    expect(model.get(2)?.kind === 'words' && model.get(2)!.markers).toEqual([]);
+    const l3 = model.get(3);
+    const l2 = model.get(2);
+    expect(l3?.kind === 'words' && l3.markers).toEqual(['hizb']);
+    expect(l2?.kind === 'words' && l2.markers).toEqual([]);
   });
 
   it('uses the previous page verse as reference for the first verse on a page', () => {
@@ -96,7 +98,8 @@ describe('buildPageModel', () => {
       verses: [verse('2:5', 2)],
       prevLast: verse('2:4', 1),
     });
-    expect(model.get(2)?.kind === 'words' && model.get(2)!.markers).toEqual(['hizb']);
+    const l2 = model.get(2);
+    expect(l2?.kind === 'words' && l2.markers).toEqual(['hizb']);
   });
 
   it('marks sajdah verses with the sajda marker only', () => {
@@ -105,7 +108,8 @@ describe('buildPageModel', () => {
       verses: [verse('2:6', 1, 1, 1)],
       prevLast: verse('2:5', 2),
     });
-    expect(model.get(2)?.kind === 'words' && model.get(2)!.markers).toEqual(['sajda']);
+    const l2 = model.get(2);
+    expect(l2?.kind === 'words' && l2.markers).toEqual(['sajda']);
   });
 
   it('flushes a line that is followed by a header', () => {

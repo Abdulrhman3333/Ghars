@@ -8,8 +8,9 @@ extra_search_path = ["public", "extensions"]
 max_rows = 1000
 
 [db]
-port = 54322
-shadow_port = 54320
+# Avoid colliding with an existing local process using Supabase's default DB port.
+port = 55432
+shadow_port = 55430
 major_version = 15
 
 [db.seed]

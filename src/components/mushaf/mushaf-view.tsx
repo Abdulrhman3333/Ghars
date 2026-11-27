@@ -21,10 +21,22 @@ import {
   saveSessionMarkChange,
   type LocalMarkChange,
 } from '@/lib/mushaf/local-marks';
+import { uploadWordCorrection } from '@/lib/actions/sessions';
 import { fitLines } from './fit';
 import './mushaf.css';
 
 export type { MarkRow };
+
+export type VerseSegmentAudio = {
+  verseKey: string;
+  startMs: number;
+  endMs: number;
+};
+
+export type WordCorrectionAudio = {
+  location: string;
+  audioUrl: string;
+};
 
 type Props = {
   page: number;
@@ -36,6 +48,9 @@ type Props = {
   hrefBase: string;
   sessionId: string | null;
   canEdit: boolean;
+  studentAudioUrl?: string | null;
+  verseSegments?: VerseSegmentAudio[];
+  initialWordCorrections?: WordCorrectionAudio[];
 };
 
 const FONT_BASE = 'https://verses.quran.foundation/fonts/quran/hafs/v2/woff2';
@@ -63,7 +78,20 @@ async function loadPageFont(page: number): Promise<string> {
 }
 
 export function MushafView(props: Props) {
-  const { page, lines, chapterNames, types, subtypes, initialMarks, hrefBase, sessionId, canEdit } = props;
+  const {
+    page,
+    lines,
+    chapterNames,
+    types,
+    subtypes,
+    initialMarks,
+    hrefBase,
+    sessionId,
+    canEdit,
+    studentAudioUrl = null,
+    verseSegments = [],
+    initialWordCorrections = [],
+  } = props;
   const router = useRouter();
 
   const typeById = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
@@ -92,11 +120,220 @@ export function MushafView(props: Props) {
   const [fontError, setFontError] = useState(false);
   const [modal, setModal] = useState<{ location: string; text: string } | null>(null);
 
+  // Audio playback & Push-to-Talk state
+  const [liveStudentUrl, setLiveStudentUrl] = useState<string | null>(studentAudioUrl);
+  const [liveSegments, setLiveSegments] = useState<VerseSegmentAudio[]>(verseSegments);
+  const [wordCorrections, setWordCorrections] = useState<Map<string, string>>(
+    () => new Map(initialWordCorrections.map((c) => [c.location, c.audioUrl])),
+  );
+  const [lastHighlightedWord, setLastHighlightedWord] = useState<{ location: string; text: string } | null>(null);
+  const [playingVerseKey, setPlayingVerseKey] = useState<string | null>(null);
+  const [playingWordLoc, setPlayingWordLoc] = useState<string | null>(null);
+  const [pttRecording, setPttRecording] = useState(false);
+  const [pttUploading, setPttUploading] = useState(false);
+
+  const studentAudioRef = useRef<HTMLAudioElement | null>(null);
+  const studentTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const wordAudioRef = useRef<HTMLAudioElement | null>(null);
+  const pttRecorderRef = useRef<MediaRecorder | null>(null);
+  const pttStreamRef = useRef<MediaStream | null>(null);
+  const pttChunksRef = useRef<Blob[]>([]);
+  const pttStartRef = useRef<number>(0);
+
   const containerRef = useRef<HTMLDivElement>(null);
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressLong = useRef(false);
 
   const editable = canEdit;
+
+  useEffect(() => {
+    setLiveStudentUrl(studentAudioUrl);
+  }, [studentAudioUrl]);
+
+  useEffect(() => {
+    setLiveSegments(verseSegments);
+  }, [verseSegments]);
+
+  useEffect(() => {
+    setWordCorrections(new Map(initialWordCorrections.map((c) => [c.location, c.audioUrl])));
+  }, [initialWordCorrections]);
+
+  // Listen for live verse segmentation events dispatched by SessionAudioRecorder on the same page
+  useEffect(() => {
+    function onLiveSegments(event: Event) {
+      const custom = event as CustomEvent<{ audioUrl: string; segments: VerseSegmentAudio[] }>;
+      if (custom.detail) {
+        setLiveStudentUrl(custom.detail.audioUrl);
+        setLiveSegments(custom.detail.segments);
+      }
+    }
+    window.addEventListener('ghars:live-segments', onLiveSegments);
+    return () => window.removeEventListener('ghars:live-segments', onLiveSegments);
+  }, []);
+
+  useEffect(() => () => {
+    if (studentTimerRef.current) clearInterval(studentTimerRef.current);
+    studentAudioRef.current?.pause();
+    wordAudioRef.current?.pause();
+    pttStreamRef.current?.getTracks().forEach((track) => track.stop());
+  }, []);
+
+  const segmentByVerse = useMemo(
+    () => new Map(liveSegments.map((s) => [s.verseKey, s])),
+    [liveSegments],
+  );
+
+  // Build map of location -> text for all words on this page
+  const wordTextByLoc = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [, line] of lines) {
+      if (line.kind !== 'words') continue;
+      for (const item of line.items) {
+        if (item.kind === 'word') map.set(item.location, item.text);
+      }
+    }
+    return map;
+  }, [lines]);
+
+  function stopAllAudio() {
+    if (studentTimerRef.current) {
+      clearInterval(studentTimerRef.current);
+      studentTimerRef.current = null;
+    }
+    studentAudioRef.current?.pause();
+    wordAudioRef.current?.pause();
+    setPlayingVerseKey(null);
+    setPlayingWordLoc(null);
+  }
+
+  async function togglePlayVerse(verseKey: string) {
+    if (playingVerseKey === verseKey) {
+      stopAllAudio();
+      return;
+    }
+    const seg = segmentByVerse.get(verseKey);
+    if (!liveStudentUrl || !seg) return;
+    stopAllAudio();
+    const audio = new Audio(liveStudentUrl);
+    studentAudioRef.current = audio;
+    audio.currentTime = seg.startMs / 1000;
+    setPlayingVerseKey(verseKey);
+    try {
+      await audio.play();
+      const finishAt = seg.endMs / 1000;
+      studentTimerRef.current = setInterval(() => {
+        if (audio.currentTime >= finishAt || audio.ended) {
+          audio.pause();
+          if (studentTimerRef.current) clearInterval(studentTimerRef.current);
+          studentTimerRef.current = null;
+          setPlayingVerseKey(null);
+        }
+      }, 60);
+    } catch {
+      setPlayingVerseKey(null);
+    }
+  }
+
+  async function togglePlayWordCorrection(location: string) {
+    if (playingWordLoc === location) {
+      stopAllAudio();
+      return;
+    }
+    const url = wordCorrections.get(location);
+    if (!url) return;
+    stopAllAudio();
+    const audio = new Audio(url);
+    wordAudioRef.current = audio;
+    setPlayingWordLoc(location);
+    audio.onended = () => setPlayingWordLoc(null);
+    try {
+      await audio.play();
+    } catch {
+      setPlayingWordLoc(null);
+    }
+  }
+
+  async function startPttRecording() {
+    if (!editable || !sessionId || pttRecording || pttUploading) return;
+    if (!lastHighlightedWord) {
+      flashBanner(ar.mushaf.pttNoWord);
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
+      flashBanner(ar.sessions.audio.unsupported);
+      return;
+    }
+    stopAllAudio();
+    try {
+      const capture = await navigator.mediaDevices.getUserMedia({ audio: true });
+      pttStreamRef.current = capture;
+      pttChunksRef.current = [];
+      const preferred = [
+        'audio/webm;codecs=opus',
+        'audio/ogg;codecs=opus',
+        'audio/mp4',
+      ].find((t) => MediaRecorder.isTypeSupported(t));
+      const recorder = preferred ? new MediaRecorder(capture, { mimeType: preferred }) : new MediaRecorder(capture);
+      pttRecorderRef.current = recorder;
+      const targetLoc = lastHighlightedWord.location;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) pttChunksRef.current.push(event.data);
+      };
+      recorder.onstop = async () => {
+        pttStreamRef.current?.getTracks().forEach((track) => track.stop());
+        pttStreamRef.current = null;
+        const durationSec = Math.max(1, Math.round((Date.now() - pttStartRef.current) / 1000));
+        const mime = (recorder.mimeType || 'audio/webm').split(';')[0]?.trim() || 'audio/webm';
+        const blob = new Blob(pttChunksRef.current, { type: mime });
+        if (blob.size < 200) return;
+
+        // Immediately bind local blob URL so teacher can listen right away
+        const localUrl = URL.createObjectURL(blob);
+        setWordCorrections((prev) => {
+          const next = new Map(prev);
+          next.set(targetLoc, localUrl);
+          return next;
+        });
+
+        setPttUploading(true);
+        const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : mime.includes('wav') ? 'wav' : 'webm';
+        const form = new FormData();
+        form.set('sessionId', sessionId);
+        form.set('location', targetLoc);
+        form.set('durationSeconds', String(durationSec));
+        form.set('audio', blob, `word-correction.${ext}`);
+        const res = await uploadWordCorrection(form);
+        setPttUploading(false);
+        if (res.error) {
+          flashBanner(res.error);
+        } else if (res.correction) {
+          if (res.correction.audioUrl) {
+            setWordCorrections((prev) => {
+              const next = new Map(prev);
+              next.set(targetLoc, res.correction!.audioUrl);
+              return next;
+            });
+          }
+          flashBanner(ar.mushaf.pttSaved);
+        }
+      };
+
+      pttStartRef.current = Date.now();
+      recorder.start(100);
+      setPttRecording(true);
+    } catch {
+      flashBanner(ar.sessions.audio.unsupported);
+    }
+  }
+
+  function stopPttRecording() {
+    if (!pttRecording) return;
+    setPttRecording(false);
+    if (pttRecorderRef.current && pttRecorderRef.current.state !== 'inactive') {
+      pttRecorderRef.current.stop();
+    }
+  }
 
   function commit(next: MarkRow[]) {
     rowsRef.current = next;
@@ -163,6 +400,16 @@ export function MushafView(props: Props) {
         subtypeId: plan.insert.subtypeId,
         readonly: false,
       });
+      // Automatically link Push-to-Talk to the last highlighted word
+      const text = wordTextByLoc.get(plan.location) ?? plan.location;
+      setLastHighlightedWord({ location: plan.location, text });
+    } else {
+      // If all marks on this word were erased and it was the PTT target, clear or keep if other marks remain
+      const remainingOnLoc = next.some((r) => r.location === plan.location);
+      if (remainingOnLoc) {
+        const text = wordTextByLoc.get(plan.location) ?? plan.location;
+        setLastHighlightedWord({ location: plan.location, text });
+      }
     }
     commit(next);
     if (sessionId) {
@@ -183,6 +430,21 @@ export function MushafView(props: Props) {
   }
 
   function onWordTap(item: WordItem) {
+    if (!editable) {
+      // Student or viewer mode:
+      // 1. If this word has a teacher voice correction, clicking the word plays the teacher's voice!
+      if (wordCorrections.has(item.location)) {
+        void togglePlayWordCorrection(item.location);
+        return;
+      }
+      // 2. Otherwise, if the verse has student audio, clicking any word in the verse plays the student's verse recitation!
+      const [ch, v] = item.location.split(':');
+      const verseKey = `${ch}:${v}`;
+      if (segmentByVerse.has(verseKey)) {
+        void togglePlayVerse(verseKey);
+      }
+      return;
+    }
     if (item.location.startsWith('1:1:')) return flashBanner(ar.mushaf.bismillahBlocked);
     enqueue(() => planWord(rowsRef.current, item.location, tool, subtypeId));
   }
@@ -196,6 +458,7 @@ export function MushafView(props: Props) {
       setModalTool(tool);
       setModalSubtype(subtypeId);
       setModal({ location: item.location, text: item.text });
+      setLastHighlightedWord({ location: item.location, text: item.text });
     }, LONG_PRESS_MS);
   }
 
@@ -238,28 +501,57 @@ export function MushafView(props: Props) {
 
   function renderItem(item: LineItem, key: number) {
     if (item.kind === 'badge') {
+      const hasVerseAudio = Boolean(liveStudentUrl && segmentByVerse.has(item.verseKey));
+      const isPlayingVerse = playingVerseKey === item.verseKey;
       return (
-        <span key={`b${key}`} className="ayah" title={toAr(item.verseNumber)}>
-          {toAr(item.verseNumber)}
+        <span
+          key={`b${key}`}
+          role={hasVerseAudio ? 'button' : undefined}
+          tabIndex={hasVerseAudio ? 0 : undefined}
+          onClick={hasVerseAudio ? () => void togglePlayVerse(item.verseKey) : undefined}
+          className={`ayah${hasVerseAudio ? ' has-audio' : ''}${isPlayingVerse ? ' playing' : ''}`}
+          title={
+            hasVerseAudio
+              ? `${ar.mushaf.playStudentVerse} (${toAr(item.verseNumber)})`
+              : toAr(item.verseNumber)
+          }
+        >
+          {isPlayingVerse ? '⏸' : toAr(item.verseNumber)}
         </span>
       );
     }
     const blocked = item.location.startsWith('1:1:');
     const { word, letters } = wordColors(item.location);
-    const cls = `qw${letters.size ? ' lm' : ''}${blocked ? ' blocked' : ''}`;
+    const hasTeacherVoice = wordCorrections.has(item.location);
+    const isPttTarget = editable && lastHighlightedWord?.location === item.location;
+    const isPlayingWord = playingWordLoc === item.location;
+    const cls = `qw${letters.size ? ' lm' : ''}${blocked ? ' blocked' : ''}${hasTeacherVoice ? ' has-voice' : ''}${isPttTarget ? ' ptt-target' : ''}`;
     const common = {
       'data-loc': item.location,
+      title: hasTeacherVoice ? ar.mushaf.playTeacherWord : undefined,
       onPointerDown: () => !blocked && editable && startPress(item),
       onPointerUp: () => !blocked && editable && endPress(item),
       onPointerLeave: cancelPress,
       onPointerCancel: cancelPress,
-      onClick: blocked ? () => flashBanner(ar.mushaf.bismillahBlocked) : undefined,
+      onClick: blocked
+        ? () => flashBanner(ar.mushaf.bismillahBlocked)
+        : !editable
+          ? () => onWordTap(item)
+          : undefined,
       onContextMenu: (e: MouseEvent) => e.preventDefault(),
     };
     if (letters.size) {
       const clusters = clusterize(item.text);
       return (
-        <span key={`w${key}`} className={cls} style={{ color: word ?? undefined }} {...common}>
+        <span
+          key={`w${key}`}
+          className={cls}
+          style={{
+            color: word ?? undefined,
+            backgroundColor: isPlayingWord ? '#d1fae5' : undefined,
+          }}
+          {...common}
+        >
           {clusters.map((cl, i) => (
             <b key={i} style={{ color: letters.get(i) ?? word ?? undefined }}>
               {cl}
@@ -269,7 +561,15 @@ export function MushafView(props: Props) {
       );
     }
     return (
-      <span key={`w${key}`} className={cls} style={{ color: word ?? undefined }} {...common}>
+      <span
+        key={`w${key}`}
+        className={cls}
+        style={{
+          color: word ?? undefined,
+          backgroundColor: isPlayingWord ? '#d1fae5' : undefined,
+        }}
+        {...common}
+      >
         {item.codeV2}
       </span>
     );
@@ -330,6 +630,57 @@ export function MushafView(props: Props) {
         </p>
       )}
       {!editable && <p className="text-center text-xs font-bold text-amber-brand">{ar.mushaf.sessionReadonly}</p>}
+
+      {/* Interactive audio bar for verses & teacher word corrections on this page */}
+      {(liveSegments.length > 0 || wordCorrections.size > 0) && (
+        <div className="mx-auto flex max-w-[820px] flex-wrap items-center justify-between gap-2 rounded-xl border border-sand bg-card/90 px-3 py-2 text-xs">
+          {liveSegments.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-bold text-gold-dark">{ar.mushaf.playStudentVerse}:</span>
+              {liveSegments.map((seg) => {
+                const isPlaying = playingVerseKey === seg.verseKey;
+                return (
+                  <button
+                    key={seg.verseKey}
+                    type="button"
+                    onClick={() => void togglePlayVerse(seg.verseKey)}
+                    className={`rounded-lg border px-2 py-1 font-bold transition ${
+                      isPlaying
+                        ? 'border-emerald-700 bg-emerald-600 text-white'
+                        : 'border-sand bg-white text-gold-dark hover:border-amber-brand'
+                    }`}
+                  >
+                    {isPlaying ? '⏸' : '▶'} {toAr(seg.verseKey)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {wordCorrections.size > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-bold text-emerald-800">{ar.mushaf.playTeacherWord}:</span>
+              {[...wordCorrections.keys()].map((loc) => {
+                const isPlaying = playingWordLoc === loc;
+                const label = wordTextByLoc.get(loc) ?? loc;
+                return (
+                  <button
+                    key={loc}
+                    type="button"
+                    onClick={() => void togglePlayWordCorrection(loc)}
+                    className={`rounded-lg border px-2 py-1 font-quran text-sm font-bold transition ${
+                      isPlaying
+                        ? 'border-emerald-700 bg-emerald-600 text-white'
+                        : 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:border-emerald-600'
+                    }`}
+                  >
+                    {isPlaying ? '⏸' : '🔊'} {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="mushaf-frame" style={familyStyle}>
         {fontError && (
@@ -397,6 +748,63 @@ export function MushafView(props: Props) {
           >
             {ar.mushaf.advancedErrors}
           </button>
+
+          {/* Push-to-Talk button for the teacher in a session */}
+          {editable && sessionId && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={pttUploading}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  void startPttRecording();
+                }}
+                onPointerUp={(e) => {
+                  e.preventDefault();
+                  stopPttRecording();
+                }}
+                onPointerLeave={() => {
+                  if (pttRecording) stopPttRecording();
+                }}
+                onPointerCancel={() => {
+                  if (pttRecording) stopPttRecording();
+                }}
+                onContextMenu={(e) => e.preventDefault()}
+                className={`flex select-none items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                  pttRecording
+                    ? 'animate-pulse border-red-600 bg-red-600 text-white'
+                    : lastHighlightedWord
+                      ? 'border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-800'
+                      : 'border-sand bg-white text-ink/60'
+                }`}
+              >
+                <span>🎙️</span>
+                <span>
+                  {pttRecording
+                    ? ar.mushaf.pttRecording
+                    : pttUploading
+                      ? ar.mushaf.pttSaving
+                      : ar.mushaf.pttHold}
+                </span>
+                {lastHighlightedWord && (
+                  <span className="rounded bg-black/20 px-1.5 py-0.5 font-quran text-sm">
+                    {lastHighlightedWord.text}
+                  </span>
+                )}
+              </button>
+              {lastHighlightedWord && wordCorrections.has(lastHighlightedWord.location) && (
+                <button
+                  type="button"
+                  onClick={() => void togglePlayWordCorrection(lastHighlightedWord.location)}
+                  className="rounded-lg border border-emerald-600 bg-emerald-50 px-2 py-1.5 text-xs font-bold text-emerald-900"
+                  title={ar.mushaf.playTeacherWord}
+                >
+                  {playingWordLoc === lastHighlightedWord.location ? '⏸' : '🔊'}
+                </button>
+              )}
+            </div>
+          )}
+
           {busy && <span className="text-xs text-ink/50">{ar.mushaf.saving}</span>}
         </div>
       </nav>

@@ -2,15 +2,26 @@ import Link from 'next/link';
 import ar from '@/messages/ar.json';
 import { getCurrentProfile } from '@/lib/auth';
 import { createClient } from '@/lib/supabase/server';
-import { respondToSession } from '@/lib/actions/sessions';
+import { respondToSession, startTeacherReview } from '@/lib/actions/sessions';
 import { formatArabicDate, formatArabicTime12 } from '@/lib/utils';
 import { NewSessionForm } from './new-session-form';
+import { NewReciterReviewForm } from './new-reciter-review-form';
 
 type SessionRow = {
   id: string;
-  state: 'draft' | 'awaiting_reciter_approval' | 'accepted' | 'rejected';
+  state:
+    | 'draft'
+    | 'awaiting_reciter_approval'
+    | 'accepted'
+    | 'rejected'
+    | 'awaiting_teacher_review'
+    | 'teacher_review'
+    | 'returned';
+  session_flow: 'teacher_marks' | 'reciter_review';
+  delivery_mode: 'direct' | 'public';
+  start_page: number;
   reciter_id: string;
-  listener_id: string;
+  listener_id: string | null;
   session_date: string;
   range_start: string | null;
   range_end: string | null;
@@ -29,7 +40,7 @@ export default async function SessionsPage({
 
   const { data } = await supabase
     .from('mushaf_sessions')
-    .select('id, state, reciter_id, listener_id, session_date, range_start, range_end')
+    .select('id, state, session_flow, delivery_mode, start_page, reciter_id, listener_id, session_date, range_start, range_end')
     .order('session_date', { ascending: false })
     .limit(100)
     .returns<SessionRow[]>();
@@ -48,26 +59,61 @@ export default async function SessionsPage({
   const aliases = aliasesData ?? [];
   const aliasOf = new Map(aliases.map((a) => [a.person_id, a.name]));
 
+  // Check if the student has an assigned teacher on their active progress row to pre-fill
+  const { data: activeProgress } = await supabase
+    .from('progress')
+    .select('teacher_id')
+    .eq('student_id', me.id)
+    .not('teacher_id', 'is', null)
+    .limit(1)
+    .maybeSingle();
+
   // the partner's code is visible only once a session has left its draft state (RLS);
   // names stay private — users are addressed by user_code (migration 0013)
   const otherIds = [
-    ...new Set(
-      sessions
+    ...new Set([
+      ...(activeProgress?.teacher_id ? [activeProgress.teacher_id] : []),
+      ...sessions
         .filter((s) => s.state !== 'draft')
-        .map((s) => (s.reciter_id === me.id ? s.listener_id : s.reciter_id)),
-    ),
+        .map((s) => (s.reciter_id === me.id ? s.listener_id : s.reciter_id))
+        .filter((id): id is string => id !== null),
+    ]),
   ];
   const { data: others } = otherIds.length
     ? await supabase.from('users').select('id, user_code').in('id', otherIds)
     : { data: [] as { id: string; user_code: string }[] };
   const codeOf = new Map((others ?? []).map((u) => [u.id, u.user_code]));
+  const defaultTeacherCode = activeProgress?.teacher_id
+    ? codeOf.get(activeProgress.teacher_id) ?? ''
+    : '';
 
-  const incoming = sessions.filter((s) => s.reciter_id === me.id && s.state === 'awaiting_reciter_approval');
-  const received = sessions.filter(
-    (s) => s.reciter_id === me.id && (s.state === 'accepted' || s.state === 'rejected'),
+  const incoming = sessions.filter(
+    (s) => s.reciter_id === me.id && s.state === 'awaiting_reciter_approval',
   );
-  const sentByMe = sessions.filter((s) => s.listener_id === me.id && s.state !== 'draft');
-  const drafts = sessions.filter((s) => s.listener_id === me.id && s.state === 'draft');
+  const toReview = sessions.filter(
+    (s) =>
+      s.reciter_id !== me.id &&
+      s.session_flow === 'reciter_review' &&
+      (s.state === 'awaiting_teacher_review' || s.state === 'teacher_review'),
+  );
+  const received = sessions.filter(
+    (s) =>
+      s.reciter_id === me.id &&
+      (s.state === 'accepted' ||
+        s.state === 'rejected' ||
+        s.state === 'returned' ||
+        s.state === 'awaiting_teacher_review' ||
+        s.state === 'teacher_review'),
+  );
+  const sentByMe = sessions.filter(
+    (s) => s.listener_id === me.id && s.state !== 'draft' && s.state !== 'teacher_review',
+  );
+  const drafts = sessions.filter(
+    (s) =>
+      s.state === 'draft' &&
+      ((s.session_flow === 'teacher_marks' && s.listener_id === me.id) ||
+        (s.session_flow === 'reciter_review' && s.reciter_id === me.id)),
+  );
 
   return (
     <div className="space-y-8">
@@ -78,6 +124,15 @@ export default async function SessionsPage({
 
       {sent === 'accepted' && <p className="rounded-xl bg-emerald-50 px-4 py-2 text-sm font-bold text-success">{ar.sessions.sentAccepted}</p>}
       {sent === 'pending' && <p className="rounded-xl bg-emerald-50 px-4 py-2 text-sm font-bold text-success">{ar.sessions.sentPending}</p>}
+      {sent === 'submitted' && <p className="rounded-xl bg-emerald-50 px-4 py-2 text-sm font-bold text-success">{ar.sessions.submittedForReview}</p>}
+      {sent === 'returned' && <p className="rounded-xl bg-emerald-50 px-4 py-2 text-sm font-bold text-success">{ar.sessions.returnedSuccess}</p>}
+
+      {/* Student-initiated recitation with automatic verse segmentation */}
+      <section className="card space-y-3 border-amber-brand/40">
+        <h2 className="font-bold text-gold-dark">{ar.sessions.studentReciteTitle}</h2>
+        <p className="text-sm text-ink/70">{ar.sessions.studentReciteHint}</p>
+        <NewReciterReviewForm defaultTeacherCode={defaultTeacherCode} />
+      </section>
 
       <section className="card space-y-3">
         <h2 className="font-bold text-gold-dark">{ar.sessions.newTitle}</h2>
@@ -128,12 +183,51 @@ export default async function SessionsPage({
         )}
       </section>
 
+      {toReview.length > 0 && (
+        <Group title={ar.sessions.toReviewTitle}>
+          {toReview.map((s) => (
+            <Item
+              key={s.id}
+              date={s.session_date}
+              who={`${ar.sessions.from}: ${aliasOf.get(s.reciter_id) ?? codeOf.get(s.reciter_id) ?? ''}`}
+              rangeStart={s.range_start}
+              rangeEnd={s.range_end}
+              reviewHref={`/mushaf/session/${s.id}/review`}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                {s.state === 'awaiting_teacher_review' ? (
+                  <form action={startTeacherReview}>
+                    <input type="hidden" name="sessionId" value={s.id} />
+                    <button type="submit" className="btn-primary px-3 py-1.5 text-xs">
+                      {ar.sessions.startReview}
+                    </button>
+                  </form>
+                ) : (
+                  <Link
+                    href={`/mushaf/session/${s.id}/${s.start_page ?? 1}`}
+                    className="btn-primary px-3 py-1.5 text-xs"
+                  >
+                    {ar.sessions.continueReview}
+                  </Link>
+                )}
+                <StateBadge state={s.state} />
+              </div>
+            </Item>
+          ))}
+        </Group>
+      )}
+
       {incoming.length > 0 && (
         <Group title={ar.sessions.incoming}>
           {incoming.map((s) => (
-            <Item key={s.id} date={s.session_date} who={`${ar.sessions.from}: ${aliasOf.get(s.listener_id) ?? codeOf.get(s.listener_id) ?? ''}`} reviewHref={`/mushaf/session/${s.id}/review`}>
+            <Item
+              key={s.id}
+              date={s.session_date}
+              who={`${ar.sessions.from}: ${(s.listener_id && (aliasOf.get(s.listener_id) ?? codeOf.get(s.listener_id))) ?? ''}`}
+              reviewHref={`/mushaf/session/${s.id}/review`}
+            >
               <div className="flex flex-wrap gap-2">
-                <Link href={`/mushaf/session/${s.id}/1`} className="btn-secondary px-3 py-1.5 text-xs">
+                <Link href={`/mushaf/session/${s.id}/${s.start_page ?? 1}`} className="btn-secondary px-3 py-1.5 text-xs">
                   {ar.sessions.audio.recordFromList}
                 </Link>
                 <form action={respondToSession} className="flex gap-2">
@@ -149,8 +243,19 @@ export default async function SessionsPage({
 
       <Group title={ar.sessions.drafts}>
         {drafts.map((s) => (
-          <Item key={s.id} date={s.session_date} who={aliasOf.get(s.reciter_id) ?? ar.sessions.draftLabel} rangeStart={s.range_start} rangeEnd={s.range_end} reviewHref={`/mushaf/session/${s.id}/review`}>
-            <Link href={`/mushaf/session/${s.id}/1`} className="text-sm font-bold text-amber-brand hover:underline">
+          <Item
+            key={s.id}
+            date={s.session_date}
+            who={
+              s.session_flow === 'reciter_review'
+                ? (s.listener_id ? aliasOf.get(s.listener_id) : null) ?? ar.sessions.draftLabel
+                : aliasOf.get(s.reciter_id) ?? ar.sessions.draftLabel
+            }
+            rangeStart={s.range_start}
+            rangeEnd={s.range_end}
+            reviewHref={`/mushaf/session/${s.id}/review`}
+          >
+            <Link href={`/mushaf/session/${s.id}/${s.start_page ?? 1}`} className="text-sm font-bold text-amber-brand hover:underline">
               {ar.sessions.continue}
             </Link>
           </Item>
@@ -159,7 +264,14 @@ export default async function SessionsPage({
 
       <Group title={ar.sessions.sent}>
         {sentByMe.map((s) => (
-          <Item key={s.id} date={s.session_date} who={`${ar.sessions.to}: ${aliasOf.get(s.reciter_id) ?? codeOf.get(s.reciter_id) ?? ''}`} rangeStart={s.range_start} rangeEnd={s.range_end} reviewHref={`/mushaf/session/${s.id}/review`}>
+          <Item
+            key={s.id}
+            date={s.session_date}
+            who={`${ar.sessions.to}: ${aliasOf.get(s.reciter_id) ?? codeOf.get(s.reciter_id) ?? ''}`}
+            rangeStart={s.range_start}
+            rangeEnd={s.range_end}
+            reviewHref={`/mushaf/session/${s.id}/review`}
+          >
             <StateBadge state={s.state} />
           </Item>
         ))}
@@ -167,10 +279,21 @@ export default async function SessionsPage({
 
       <Group title={ar.sessions.received}>
         {received.map((s) => (
-          <Item key={s.id} date={s.session_date} who={`${ar.sessions.from}: ${aliasOf.get(s.listener_id) ?? codeOf.get(s.listener_id) ?? ''}`} rangeStart={s.range_start} rangeEnd={s.range_end} reviewHref={`/mushaf/session/${s.id}/review`}>
+          <Item
+            key={s.id}
+            date={s.session_date}
+            who={
+              s.listener_id
+                ? `${ar.sessions.from}: ${aliasOf.get(s.listener_id) ?? codeOf.get(s.listener_id) ?? ''}`
+                : ar.sessions.deliveryPublic
+            }
+            rangeStart={s.range_start}
+            rangeEnd={s.range_end}
+            reviewHref={`/mushaf/session/${s.id}/review`}
+          >
             <div className="flex flex-wrap items-center gap-2">
-              <Link href={`/mushaf/session/${s.id}/1`} className="btn-secondary px-3 py-1.5 text-xs">
-                {ar.sessions.audio.recordFromList}
+              <Link href={`/mushaf/session/${s.id}/${s.start_page ?? 1}`} className="btn-secondary px-3 py-1.5 text-xs">
+                {s.session_flow === 'reciter_review' ? ar.sessions.openPage : ar.sessions.audio.recordFromList}
               </Link>
               <StateBadge state={s.state} />
             </div>
@@ -243,7 +366,7 @@ function Item({
 
 function StateBadge({ state }: { state: SessionRow['state'] }) {
   const tone =
-    state === 'accepted'
+    state === 'accepted' || state === 'returned'
       ? 'bg-emerald-100 text-success'
       : state === 'rejected'
         ? 'bg-red-100 text-danger'

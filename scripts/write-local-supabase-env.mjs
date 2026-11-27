@@ -1,11 +1,11 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const command =
-  process.platform === 'win32'
-    ? 'npx.cmd supabase status -o env'
-    : 'npx supabase status -o env';
-const result = spawnSync(command, { encoding: 'utf8', shell: true });
+const result = spawnSync(
+  process.execPath,
+  ['node_modules/supabase/dist/supabase.js', 'status', '-o', 'env'],
+  { encoding: 'utf8' },
+);
 
 if (result.error || result.status !== 0) {
   console.error('Could not read local Supabase status. Start it with `npm run db:start` first.');

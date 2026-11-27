@@ -7,3 +7,7 @@ supabase/.branches/
 supabase/.temp/
 *.log
 .vercel
+tsconfig.tsbuildinfo
+verses_segmentation/.venv/
+verses_segmentation/output_verses/
+verses_segmentation/*.wav

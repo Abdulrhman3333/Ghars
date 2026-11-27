@@ -1,0 +1,13 @@
+node_modules/
+.next/
+.vercel/
+verses_segmentation/.venv/
+verses_segmentation/output_verses/
+verses_segmentation/*.wav
+.env*
+!.env.example
+supabase/.branches/
+supabase/.temp/
+e2e/
+tests/
+*.log

@@ -81,6 +81,38 @@
   color: #92580a;
   margin-inline-start: 0.3em;
   line-height: 1;
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.ayah.has-audio {
+  pointer-events: auto;
+  cursor: pointer;
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #92400e;
+  font-weight: 700;
+}
+
+.ayah.has-audio:hover {
+  background: #fde68a;
+  transform: scale(1.1);
+}
+
+.ayah.playing {
+  background: #059669;
+  border-color: #047857;
+  color: #ffffff;
+}
+
+.qw.has-voice {
+  text-decoration: underline wavy #059669 1.5px;
+  text-underline-offset: 6px;
+}
+
+.qw.ptt-target {
+  outline: 2px dashed #d97706;
+  outline-offset: 2px;
+  background: #fef3c7;
 }
 
 .qw {
