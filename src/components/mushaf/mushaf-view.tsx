@@ -168,8 +168,28 @@ export function MushafView(props: Props) {
       }
     }
     window.addEventListener('ghars:live-segments', onLiveSegments);
+    // Also check if an active recorder store already has live segments when this page mounts
+    const activeStore = (
+      window as unknown as {
+        __gharsActiveRecorder?: {
+          sessionId: string;
+          audioUrl: string | null;
+          segments: VerseSegmentAudio[];
+        };
+      }
+    ).__gharsActiveRecorder;
+    if (
+      activeStore &&
+      sessionId &&
+      activeStore.sessionId === sessionId &&
+      activeStore.audioUrl &&
+      activeStore.segments.length > 0
+    ) {
+      setLiveStudentUrl(activeStore.audioUrl);
+      setLiveSegments(activeStore.segments);
+    }
     return () => window.removeEventListener('ghars:live-segments', onLiveSegments);
-  }, []);
+  }, [sessionId]);
 
   useEffect(() => () => {
     if (studentTimerRef.current) clearInterval(studentTimerRef.current);
@@ -183,17 +203,29 @@ export function MushafView(props: Props) {
     [liveSegments],
   );
 
-  // Build map of location -> text for all words on this page
-  const wordTextByLoc = useMemo(() => {
+  // Build map of location -> text and set of verseKeys present on this page
+  const { wordTextByLoc, pageVerseKeys } = useMemo(() => {
     const map = new Map<string, string>();
+    const vKeys = new Set<string>();
     for (const [, line] of lines) {
       if (line.kind !== 'words') continue;
       for (const item of line.items) {
-        if (item.kind === 'word') map.set(item.location, item.text);
+        if (item.kind === 'word') {
+          map.set(item.location, item.text);
+          const [ch, v] = item.location.split(':');
+          if (ch && v) vKeys.add(`${ch}:${v}`);
+        } else if (item.kind === 'badge') {
+          vKeys.add(item.verseKey);
+        }
       }
     }
-    return map;
+    return { wordTextByLoc: map, pageVerseKeys: vKeys };
   }, [lines]);
+
+  const pageSegments = useMemo(
+    () => liveSegments.filter((s) => pageVerseKeys.has(s.verseKey)),
+    [liveSegments, pageVerseKeys],
+  );
 
   function stopAllAudio() {
     if (studentTimerRef.current) {
@@ -632,12 +664,12 @@ export function MushafView(props: Props) {
       {!editable && <p className="text-center text-xs font-bold text-amber-brand">{ar.mushaf.sessionReadonly}</p>}
 
       {/* Interactive audio bar for verses & teacher word corrections on this page */}
-      {(liveSegments.length > 0 || wordCorrections.size > 0) && (
+      {(pageSegments.length > 0 || wordCorrections.size > 0) && (
         <div className="mx-auto flex max-w-[820px] flex-wrap items-center justify-between gap-2 rounded-xl border border-sand bg-card/90 px-3 py-2 text-xs">
-          {liveSegments.length > 0 && (
+          {pageSegments.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="font-bold text-gold-dark">{ar.mushaf.playStudentVerse}:</span>
-              {liveSegments.map((seg) => {
+              {pageSegments.map((seg) => {
                 const isPlaying = playingVerseKey === seg.verseKey;
                 return (
                   <button

@@ -6,18 +6,15 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import {
+  estimateWordTimesInIsland,
+  matchRecitedVersesFromAsr,
+  normalizeArabic,
+  type AsrWord,
+  type SegmentResult,
+} from '@/lib/mushaf/segment-verses';
 
 const execFileAsync = promisify(execFile);
-
-type SegmentResult = {
-  verseKey: string;
-  surahNumber: number;
-  ayahNumber: number;
-  startMs: number;
-  endMs: number;
-  text: string;
-  matchScore: number;
-};
 
 function resolvePythonBinary(repoRoot: string): string | null {
   const candidates = [
@@ -25,27 +22,33 @@ function resolvePythonBinary(repoRoot: string): string | null {
     path.join(repoRoot, 'verses_segmentation', '.venv', 'bin', 'python'),
     path.join(repoRoot, '.venv', 'Scripts', 'python.exe'),
     path.join(repoRoot, '.venv', 'bin', 'python'),
+    'python',
+    'py',
   ];
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+    if (candidate === 'python' || candidate === 'py' || existsSync(candidate)) {
+      return candidate;
+    }
   }
   return null;
 }
 
 /**
- * Pure TypeScript fallback verse segmentation from a 16kHz 16-bit mono PCM WAV buffer.
- * Detects speech islands (breath pauses) via short-time RMS energy and aligns them
- * proportionally with the verses on the current Mushaf page from Supabase (`quran_words`).
+ * Pure TypeScript verse segmentation from a 16kHz 16-bit mono PCM WAV buffer.
+ * Supports optional browser/ASR transcript (or island transcripts) so it can detect any verse
+ * on the visited page(s) even when starting from the middle of a page.
  */
 async function segmentVersesInNode(
   wavBuffer: Buffer,
-  page: number,
+  pages: number[],
+  clientTranscript: string | null,
   supabase: Awaited<ReturnType<typeof createClient>>,
 ): Promise<{ transcript: string; segments: SegmentResult[] }> {
   const { data: words } = await supabase
     .from('quran_words')
-    .select('verse_key, word_position, text_uthmani')
-    .eq('page', page)
+    .select('verse_key, word_position, text_uthmani, page')
+    .in('page', pages)
+    .order('page')
     .order('verse_key')
     .order('word_position');
 
@@ -53,7 +56,7 @@ async function segmentVersesInNode(
     return { transcript: '', segments: [] };
   }
 
-  // Group words by verse in reading order
+  // Group words by verse in reading order across all visited pages
   const verseOrder: string[] = [];
   const verseWords = new Map<string, string[]>();
   const sortedWords = [...words].sort((a, b) => {
@@ -120,108 +123,182 @@ async function segmentVersesInNode(
       merged.push([s, e]);
     }
   }
-  const islands = merged.filter(([s, e]) => e - s >= 0.20);
+  const islands = merged.filter(([s, e]) => e - s >= 0.2);
   if (islands.length === 0) {
     islands.push([0, totalSec]);
   }
 
-  // Estimate how many verses were recited based on speech duration (~0.45s per Quranic word)
-  const totalSpeechSec = islands.reduce((acc, [s, e]) => acc + (e - s), 0);
   const ayahEntries = verseOrder.map((vKey) => {
     const [surahNumber, ayahNumber] = vKey.split(':').map(Number);
     const wList = verseWords.get(vKey) ?? [];
     const text = wList.join(' ');
-    const charWeight = Math.max(1, text.replace(/\s+/g, '').length);
+    const normText = normalizeArabic(text);
+    const normWords = normText.split(' ').filter(Boolean);
+    const charWeight = Math.max(1, normText.replace(/\s+/g, '').length);
     return {
       verseKey: vKey,
       surahNumber,
       ayahNumber,
       text,
-      wordCount: Math.max(1, wList.length),
+      normText,
+      normWords,
+      wordCount: Math.max(1, normWords.length),
       charWeight,
     };
   });
 
-  // If the number of speech islands matches a prefix of verses on the page (1 island per verse), map 1-to-1
-  if (islands.length <= ayahEntries.length && islands.length >= 1) {
-    // Check if islands count is close to estimated verse count by word duration
-    let cumWords = 0;
-    let estVerseCount = 0;
-    for (const entry of ayahEntries) {
-      cumWords += entry.wordCount;
-      estVerseCount++;
-      if (cumWords * 0.55 >= totalSpeechSec) break;
-    }
-    const targetCount = Math.min(
-      ayahEntries.length,
-      Math.max(1, islands.length <= estVerseCount + 2 ? islands.length : estVerseCount),
+  // If we have a transcript from browser SpeechRecognition or external ASR, align words to speech islands
+  const cleanClientWords = (clientTranscript ?? '')
+    .split(/\s+/)
+    .filter((w) => normalizeArabic(w).length > 0);
+  if (cleanClientWords.length > 0) {
+    const totalIslandDur = Math.max(
+      0.1,
+      islands.reduce((acc, [s, e]) => acc + (e - s), 0),
     );
-    const selectedVerses = ayahEntries.slice(0, targetCount);
-
-    if (islands.length === selectedVerses.length) {
-      const segments: SegmentResult[] = selectedVerses.map((v, idx) => {
-        const [s, e] = islands[idx];
-        const padS = Math.max(idx > 0 ? islands[idx - 1][1] : 0, s - 0.08);
-        const padE = Math.min(idx + 1 < islands.length ? islands[idx + 1][0] : totalSec, e + 0.12);
-        return {
-          verseKey: v.verseKey,
-          surahNumber: v.surahNumber,
-          ayahNumber: v.ayahNumber,
-          startMs: Math.max(0, Math.round(padS * 1000)),
-          endMs: Math.max(1, Math.round(padE * 1000)),
-          text: v.text,
-          matchScore: 95,
-        };
-      });
+    const asrWords: AsrWord[] = [];
+    let wordCursor = 0;
+    for (let idx = 0; idx < islands.length; idx++) {
+      const [s, e] = islands[idx];
+      const remWords = cleanClientWords.length - wordCursor;
+      if (remWords <= 0) break;
+      const count =
+        idx === islands.length - 1
+          ? remWords
+          : Math.max(
+              1,
+              Math.min(
+                remWords - (islands.length - 1 - idx),
+                Math.round(((e - s) / totalIslandDur) * cleanClientWords.length),
+              ),
+            );
+      const chunkWords = cleanClientWords.slice(wordCursor, wordCursor + count);
+      wordCursor += count;
+      asrWords.push(...estimateWordTimesInIsland(chunkWords, s, e, rmsList, idx));
+    }
+    const segments = matchRecitedVersesFromAsr(asrWords, ayahEntries, totalSec);
+    if (segments.length > 0) {
       return {
-        transcript: selectedVerses.map((v) => v.text).join(' '),
+        transcript: cleanClientWords.join(' '),
         segments,
       };
     }
+  }
 
-    // Otherwise distribute [firstIslandStart .. lastIslandEnd] across selectedVerses by character weight, snapping to island pauses
-    const spanStart = islands[0][0];
-    const spanEnd = islands[islands.length - 1][1];
-    const spanDur = Math.max(0.2, spanEnd - spanStart);
-    const totalWeight = selectedVerses.reduce((acc, v) => acc + v.charWeight, 0);
+  // Acoustic duration-pattern matching across any starting verse on the visited page(s):
+  // Instead of hardcoding `slice(0, targetCount)`, find the starting verse whose cumulative
+  // word/character durations best match the observed speech island durations.
+  const totalSpeechSec = islands.reduce((acc, [s, e]) => acc + (e - s), 0);
+  const islandDurations = islands.map(([s, e]) => Math.max(0.15, e - s));
 
-    let cumW = 0;
-    const boundaries: number[] = [Math.max(0, spanStart - 0.08)];
-    for (let i = 0; i < selectedVerses.length - 1; i++) {
-      cumW += selectedVerses[i].charWeight;
-      const expectedT = spanStart + (cumW / totalWeight) * spanDur;
-      // Snap to nearest island boundary if one is within 0.8s
-      let bestT = expectedT;
-      let bestDist = 0.8;
-      for (let k = 0; k < islands.length - 1; k++) {
-        const pauseMid = (islands[k][1] + islands[k + 1][0]) / 2;
-        const dist = Math.abs(pauseMid - expectedT);
-        if (dist < bestDist && pauseMid > boundaries[boundaries.length - 1] + 0.15) {
-          bestDist = dist;
-          bestT = pauseMid;
-        }
-      }
-      boundaries.push(Math.max(boundaries[boundaries.length - 1] + 0.1, bestT));
+  let bestStartIdx = 0;
+  let bestCount = Math.min(ayahEntries.length, Math.max(1, islands.length));
+  let bestAcousticCost = Infinity;
+
+  for (let startIdx = 0; startIdx < ayahEntries.length; startIdx++) {
+    let cumWords = 0;
+    let estCount = 0;
+    for (let k = startIdx; k < ayahEntries.length; k++) {
+      cumWords += ayahEntries[k].wordCount;
+      estCount++;
+      if (cumWords * 0.55 >= totalSpeechSec) break;
     }
-    boundaries.push(Math.min(totalSec, spanEnd + 0.12));
+    const candidateCounts = new Set<number>([
+      Math.min(ayahEntries.length - startIdx, Math.max(1, islands.length)),
+      Math.min(ayahEntries.length - startIdx, Math.max(1, estCount)),
+    ]);
 
-    const segments: SegmentResult[] = selectedVerses.map((v, idx) => ({
-      verseKey: v.verseKey,
-      surahNumber: v.surahNumber,
-      ayahNumber: v.ayahNumber,
-      startMs: Math.max(0, Math.round(boundaries[idx] * 1000)),
-      endMs: Math.max(Math.round(boundaries[idx] * 1000) + 50, Math.round(boundaries[idx + 1] * 1000)),
-      text: v.text,
-      matchScore: 90,
-    }));
+    for (const count of candidateCounts) {
+      if (count <= 0 || startIdx + count > ayahEntries.length) continue;
+      const slice = ayahEntries.slice(startIdx, startIdx + count);
+      const totalChars = slice.reduce((acc, v) => acc + v.charWeight, 0);
+      const expectedSec = slice.reduce((acc, v) => acc + v.wordCount * 0.52, 0);
+      let cost = Math.abs(totalSpeechSec - expectedSec) / Math.max(1, totalSpeechSec);
 
+      if (count === islands.length && count > 1) {
+        for (let m = 0; m < count; m++) {
+          const islandFrac = islandDurations[m] / totalSpeechSec;
+          const verseFrac = slice[m].charWeight / totalChars;
+          cost += Math.abs(islandFrac - verseFrac) * 1.5;
+        }
+      } else {
+        cost += Math.abs(count - islands.length) * 0.35;
+      }
+
+      cost += startIdx * 0.005;
+
+      if (cost < bestAcousticCost) {
+        bestAcousticCost = cost;
+        bestStartIdx = startIdx;
+        bestCount = count;
+      }
+    }
+  }
+
+  const selectedVerses = ayahEntries.slice(bestStartIdx, bestStartIdx + bestCount);
+  if (selectedVerses.length === 0) {
+    return { transcript: '', segments: [] };
+  }
+
+  if (islands.length === selectedVerses.length) {
+    const segments: SegmentResult[] = selectedVerses.map((v, idx) => {
+      const [s, e] = islands[idx];
+      const padS = Math.max(idx > 0 ? islands[idx - 1][1] : 0, s - 0.08);
+      const padE = Math.min(idx + 1 < islands.length ? islands[idx + 1][0] : totalSec, e + 0.12);
+      return {
+        verseKey: v.verseKey,
+        surahNumber: v.surahNumber,
+        ayahNumber: v.ayahNumber,
+        startMs: Math.max(0, Math.round(padS * 1000)),
+        endMs: Math.max(1, Math.round(padE * 1000)),
+        text: v.text,
+        matchScore: 95,
+      };
+    });
     return {
       transcript: selectedVerses.map((v) => v.text).join(' '),
       segments,
     };
   }
 
-  return { transcript: '', segments: [] };
+  const spanStart = islands[0][0];
+  const spanEnd = islands[islands.length - 1][1];
+  const spanDur = Math.max(0.2, spanEnd - spanStart);
+  const totalWeight = selectedVerses.reduce((acc, v) => acc + v.charWeight, 0);
+
+  let cumW = 0;
+  const boundaries: number[] = [Math.max(0, spanStart - 0.08)];
+  for (let i = 0; i < selectedVerses.length - 1; i++) {
+    cumW += selectedVerses[i].charWeight;
+    const expectedT = spanStart + (cumW / totalWeight) * spanDur;
+    let bestT = expectedT;
+    let bestDist = 0.8;
+    for (let k = 0; k < islands.length - 1; k++) {
+      const pauseMid = (islands[k][1] + islands[k + 1][0]) / 2;
+      const dist = Math.abs(pauseMid - expectedT);
+      if (dist < bestDist && pauseMid > boundaries[boundaries.length - 1] + 0.15) {
+        bestDist = dist;
+        bestT = pauseMid;
+      }
+    }
+    boundaries.push(Math.max(boundaries[boundaries.length - 1] + 0.1, bestT));
+  }
+  boundaries.push(Math.min(totalSec, spanEnd + 0.12));
+
+  const segments: SegmentResult[] = selectedVerses.map((v, idx) => ({
+    verseKey: v.verseKey,
+    surahNumber: v.surahNumber,
+    ayahNumber: v.ayahNumber,
+    startMs: Math.max(0, Math.round(boundaries[idx] * 1000)),
+    endMs: Math.max(Math.round(boundaries[idx] * 1000) + 50, Math.round(boundaries[idx + 1] * 1000)),
+    text: v.text,
+    matchScore: 90,
+  }));
+
+  return {
+    transcript: selectedVerses.map((v) => v.text).join(' '),
+    segments,
+  };
 }
 
 export async function POST(request: Request) {
@@ -241,11 +318,31 @@ export async function POST(request: Request) {
   }
 
   const page = Number(formData.get('page'));
+  const rawPages = String(formData.get('pages') ?? '');
+  const clientTranscript =
+    typeof formData.get('clientTranscript') === 'string'
+      ? String(formData.get('clientTranscript')).trim()
+      : null;
+
+  const pages: number[] = [];
+  if (rawPages) {
+    for (const part of rawPages.split(',')) {
+      const p = Number(part.trim());
+      if (Number.isInteger(p) && p >= 1 && p <= 604 && !pages.includes(p)) {
+        pages.push(p);
+      }
+    }
+  }
+  if (Number.isInteger(page) && page >= 1 && page <= 604 && !pages.includes(page)) {
+    pages.push(page);
+  }
+
   const audio = formData.get('audio');
-  if (!Number.isInteger(page) || page < 1 || page > 604 || !(audio instanceof File) || audio.size === 0) {
+  if (pages.length === 0 || !(audio instanceof File) || audio.size === 0) {
     return NextResponse.json({ error: 'Invalid page or audio file' }, { status: 400 });
   }
 
+  const primaryPage = pages[0];
   const buffer = Buffer.from(await audio.arrayBuffer());
   const repoRoot = process.cwd();
   const scriptPath = path.join(repoRoot, 'verses_segmentation', 'segment_verses.py');
@@ -260,7 +357,17 @@ export async function POST(request: Request) {
       await writeFile(tempFile, buffer);
       const { stdout } = await execFileAsync(
         pythonBin,
-        [scriptPath, '--page', String(page), '--audio', tempFile, '--json', '--no-play'],
+        [
+          scriptPath,
+          '--page',
+          String(primaryPage),
+          '--pages',
+          pages.join(','),
+          '--audio',
+          tempFile,
+          '--json',
+          '--no-play',
+        ],
         {
           cwd: path.join(repoRoot, 'verses_segmentation'),
           timeout: 120_000,
@@ -276,18 +383,20 @@ export async function POST(request: Request) {
         .filter(Boolean);
       const jsonLine = lines[lines.length - 1] ?? '{}';
       const parsed = JSON.parse(jsonLine);
-      return NextResponse.json(parsed);
+      if (Array.isArray(parsed.segments) && parsed.segments.length > 0) {
+        return NextResponse.json(parsed);
+      }
     } catch {
-      // Fall through to pure Node DSP segmentation if Python fails
+      // Fall through to pure Node segmentation if Python fails
     } finally {
       await unlink(tempFile).catch(() => undefined);
     }
   }
 
-  // 2. Serverless / Vercel fallback: pure Node acoustic speech-island + Quran verse alignment
+  // 2. Serverless / fallback: Node segmentation (uses clientTranscript if available, or acoustic alignment)
   try {
-    const fallbackResult = await segmentVersesInNode(buffer, page, supabase);
-    return NextResponse.json({ page, ...fallbackResult });
+    const fallbackResult = await segmentVersesInNode(buffer, pages, clientTranscript, supabase);
+    return NextResponse.json({ page: primaryPage, pages, ...fallbackResult });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Segmentation failed';
     return NextResponse.json({ error: msg }, { status: 500 });

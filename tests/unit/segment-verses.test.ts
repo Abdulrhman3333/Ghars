@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest';
+import {
+  estimateWordTimesInIsland,
+  matchRecitedVersesFromAsr,
+  normalizeArabic,
+  similarityRatio,
+} from '@/lib/mushaf/segment-verses';
+
+describe('verse segmentation middle-of-page & multi-page alignment', () => {
+  const page595Ayahs = [
+    { verseKey: '91:1', surahNumber: 91, ayahNumber: 1, text: 'وَٱلشَّمْسِ وَضُحَىٰهَا' },
+    { verseKey: '91:2', surahNumber: 91, ayahNumber: 2, text: 'وَٱلْقَمَرِ إِذَا تَلَىٰهَا' },
+    { verseKey: '91:3', surahNumber: 91, ayahNumber: 3, text: 'وَٱلنَّهَارِ إِذَا جَلَّىٰهَا' },
+    { verseKey: '91:4', surahNumber: 91, ayahNumber: 4, text: 'وَٱلَّيْلِ إِذَا يَغْشَىٰهَا' },
+    { verseKey: '91:5', surahNumber: 91, ayahNumber: 5, text: 'وَٱلسَّمَآءِ وَمَا بَنَىٰهَا' },
+    { verseKey: '91:6', surahNumber: 91, ayahNumber: 6, text: 'وَٱلْأَرْضِ وَمَا طَحَىٰهَا' },
+    { verseKey: '91:7', surahNumber: 91, ayahNumber: 7, text: 'وَنَفْسٍ وَمَا سَوَّىٰهَا' },
+    { verseKey: '91:8', surahNumber: 91, ayahNumber: 8, text: 'فَأَلْهَمَهَا فُجُورَهَا وَتَقْوَىٰهَا' },
+    { verseKey: '91:9', surahNumber: 91, ayahNumber: 9, text: 'قَدْ أَفْلَحَ مَن زَكَّىٰهَا' },
+    { verseKey: '91:10', surahNumber: 91, ayahNumber: 10, text: 'وَقَدْ خَابَ مَن دَسَّىٰهَا' },
+    { verseKey: '91:11', surahNumber: 91, ayahNumber: 11, text: 'كَذَّبَتْ ثَمُودُ بِطَغْوَىٰهَآ' },
+    { verseKey: '91:12', surahNumber: 91, ayahNumber: 12, text: 'إِذِ ٱنۢبَعَثَ أَشْقَىٰهَا' },
+  ].map((a) => {
+    const normText = normalizeArabic(a.text);
+    return {
+      ...a,
+      normText,
+      normWords: normText.split(' ').filter(Boolean),
+    };
+  });
+
+  it('normalizes Uthmani and standard Arabic text identically', () => {
+    expect(normalizeArabic('وَنَفْسٍ وَمَا سَوَّىٰهَا')).toBe('ونفس وما سواها');
+    expect(similarityRatio('ونفس وما سواها', 'ونفس وما سواها')).toBe(100);
+  });
+
+  it('automatically detects recitation starting from a verse in the middle of the page (not the first verse)', () => {
+    // User recites from verse 91:7 ("ونفس وما سواها") to 91:10 ("وقد خاب من دساها") in the middle of page 595
+    const spokenIslands = [
+      { words: ['وَنَفْسٍ', 'وَمَا', 'سَوَّاهَا'], start: 0.4, end: 2.6 },
+      { words: ['فَأَلْهَمَهَا', 'فُجُورَهَا', 'وَتَقْوَاهَا'], start: 3.0, end: 6.2 },
+      { words: ['قَدْ', 'أَفْلَحَ', 'مَنْ', 'زَكَّاهَا'], start: 6.6, end: 9.4 },
+      { words: ['وَقَدْ', 'خَابَ', 'مَنْ', 'دَسَّاهَا'], start: 9.8, end: 12.8 },
+    ];
+
+    const asrWords = spokenIslands.flatMap((isl, idx) =>
+      estimateWordTimesInIsland(isl.words, isl.start, isl.end, [], idx),
+    );
+
+    const segments = matchRecitedVersesFromAsr(asrWords, page595Ayahs, 13.5);
+    expect(segments.map((s) => s.verseKey)).toEqual(['91:7', '91:8', '91:9', '91:10']);
+    expect(segments[0].startMs).toBeLessThan(500);
+    expect(segments[3].endMs).toBeGreaterThan(12500);
+  });
+
+  it('ignores a leading microphone hallucination word and still locks onto the exact middle verse', () => {
+    const spoken = [
+      ...estimateWordTimesInIsland(['وَالْمُؤْمِنِينَ'], 0.0, 1.2, [], 0),
+      ...estimateWordTimesInIsland(['وَنَفْسٍ', 'وَمَا', 'سَوَّاهَا'], 2.2, 5.0, [], 1),
+      ...estimateWordTimesInIsland(['فَأَلْهَمَهَا', 'فُجُورَهَا', 'وَتَقْوَاهَا'], 5.1, 9.1, [], 1),
+    ];
+
+    const segments = matchRecitedVersesFromAsr(spoken, page595Ayahs, 10.0);
+    expect(segments.map((s) => s.verseKey)).toEqual(['91:7', '91:8']);
+    expect(segments[0].startMs).toBeGreaterThanOrEqual(2000);
+    expect(segments[0].matchScore).toBe(100);
+  });
+});

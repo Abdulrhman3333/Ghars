@@ -32,9 +32,9 @@ type PersonAlias = { id: string; person_id: string; name: string };
 export default async function SessionsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ sent?: string }>;
+  searchParams: Promise<{ sent?: string; error?: string }>;
 }) {
-  const { sent } = await searchParams;
+  const { sent, error } = await searchParams;
   const me = await getCurrentProfile();
   const supabase = await createClient();
 
@@ -126,6 +126,8 @@ export default async function SessionsPage({
       {sent === 'pending' && <p className="rounded-xl bg-emerald-50 px-4 py-2 text-sm font-bold text-success">{ar.sessions.sentPending}</p>}
       {sent === 'submitted' && <p className="rounded-xl bg-emerald-50 px-4 py-2 text-sm font-bold text-success">{ar.sessions.submittedForReview}</p>}
       {sent === 'returned' && <p className="rounded-xl bg-emerald-50 px-4 py-2 text-sm font-bold text-success">{ar.sessions.returnedSuccess}</p>}
+      {error === 'not_eligible' && <p className="rounded-xl bg-red-50 px-4 py-2 text-sm font-bold text-danger">{ar.sessions.teacherNotCertified}</p>}
+      {error === 'review' && <p className="rounded-xl bg-red-50 px-4 py-2 text-sm font-bold text-danger">{ar.common.unexpected}</p>}
 
       {/* Student-initiated recitation with automatic verse segmentation */}
       <section className="card space-y-3 border-amber-brand/40">

@@ -298,11 +298,13 @@ export async function returnTeacherReview(_prev: ActionState, formData: FormData
 /** Claims / begins teacher review on a `reciter_review` session and redirects to its start page. */
 export async function startTeacherReview(formData: FormData): Promise<void> {
   const id = z.string().uuid().safeParse(formData.get('sessionId'));
-  if (!id.success) return;
+  if (!id.success) redirect('/sessions?error=review');
 
   const supabase = await createClient();
   const { error } = await supabase.rpc('start_session_review', { p_session_id: id.data });
-  if (error) return;
+  if (error) {
+    redirect('/sessions?error=not_eligible');
+  }
 
   const { data: session } = await supabase
     .from('mushaf_sessions')

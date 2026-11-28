@@ -33,6 +33,8 @@ def normalize_arabic(text: str) -> str:
     """Normalize Arabic text for robust fuzzy matching between ASR output and Mushaf text."""
     if not text:
         return ""
+    # Replace Uthmani Alef Maqsura + Superscript Alef (ىٰ) with standard Alef (ا)
+    text = re.sub(r"ى\u0670", "ا", text)
     # Remove tashkeel / diacritics and Quranic pause marks
     text = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]", "", text)
     # Normalize Alef variants
@@ -51,6 +53,11 @@ def normalize_arabic(text: str) -> str:
 
 def load_page_ayahs(page_number: int) -> List[Dict]:
     """Load all verses on a given Mushaf page (1..604)."""
+    return load_pages_ayahs([page_number])
+
+
+def load_pages_ayahs(page_numbers: List[int]) -> List[Dict]:
+    """Load all verses across one or more Mushaf pages (1..604) in order, deduplicating cross-page verses."""
     if not QURAN_PAGES_FILE.exists():
         raise FileNotFoundError(
             f"Missing {QURAN_PAGES_FILE}. Please make sure quran_pages.json is in the project directory."
@@ -58,10 +65,18 @@ def load_page_ayahs(page_number: int) -> List[Dict]:
     with open(QURAN_PAGES_FILE, "r", encoding="utf-8") as f:
         pages = json.load(f)
 
-    page_key = str(page_number)
-    if page_key not in pages:
-        raise ValueError(f"Page {page_number} is invalid. Please choose a page between 1 and 604.")
-    return pages[page_key]
+    combined: List[Dict] = []
+    seen_keys = set()
+    for page_number in page_numbers:
+        page_key = str(page_number)
+        if page_key not in pages:
+            raise ValueError(f"Page {page_number} is invalid. Please choose a page between 1 and 604.")
+        for ayah in pages[page_key]:
+            v_key = f"{ayah['surah_number']}:{ayah['ayah_number']}"
+            if v_key not in seen_keys:
+                seen_keys.add(v_key)
+                combined.append({**ayah, "page_number": page_number})
+    return combined
 
 
 def record_microphone(output_path: Path, sample_rate: int = 16000) -> Path:
@@ -375,34 +390,52 @@ def match_recited_verses_on_page(
     active_norm_words = [w["norm"] for w in active_asr_words]
     active_full_str = " ".join(active_norm_words)
 
-    # Step 1: Find the best matching contiguous span of Ayahs [start_ayah_idx .. end_ayah_idx] on this page
-    # We also allow the last recited ayah to be partially recited if the user stopped mid-ayah.
+    # Step 1: Find the best matching contiguous span of Ayahs [start_ayah_idx .. end_ayah_idx] on the page(s)
+    # Also check if a single leading/trailing noise word (e.g., mic click hallucination) improves the first/last word match.
     n_ayahs = len(ayah_entries)
     best_score = -1.0
     best_span = (0, 0)
+    best_word_slice = (0, len(active_asr_words))
 
-    for i in range(n_ayahs):
-        concat_words: List[str] = []
-        for j in range(i, n_ayahs):
-            concat_words.extend(ayah_entries[j]["norm_words"])
-            candidate_str = " ".join(concat_words)
+    max_lead_trim = 1 if len(active_asr_words) >= 4 else 0
+    for lead_trim in range(max_lead_trim + 1):
+        sub_norm_words = active_norm_words[lead_trim:]
+        sub_full_str = " ".join(sub_norm_words)
+        if not sub_norm_words:
+            continue
 
-            # Compare candidate span with the recited string
-            sim = fuzz.ratio(active_full_str, candidate_str)
-            # Small bonus when word counts are close
-            len_ratio = min(len(active_norm_words), len(concat_words)) / max(
-                1, max(len(active_norm_words), len(concat_words))
-            )
-            score = sim * 0.85 + (len_ratio * 100.0) * 0.15
+        for i in range(n_ayahs):
+            concat_words: List[str] = []
+            for j in range(i, n_ayahs):
+                concat_words.extend(ayah_entries[j]["norm_words"])
+                candidate_str = " ".join(concat_words)
 
-            if score > best_score:
-                best_score = score
-                best_span = (i, j)
+                # Compare candidate span with the recited string
+                sim = fuzz.ratio(sub_full_str, candidate_str)
+                first_w_sim = fuzz.ratio(sub_norm_words[0], concat_words[0]) if concat_words else 0.0
+                last_w_sim = fuzz.ratio(sub_norm_words[-1], concat_words[-1]) if concat_words else 0.0
+                len_ratio = min(len(sub_norm_words), len(concat_words)) / max(
+                    1, max(len(sub_norm_words), len(concat_words))
+                )
+                score = (
+                    sim * 0.72
+                    + first_w_sim * 0.10
+                    + last_w_sim * 0.06
+                    + (len_ratio * 100.0) * 0.12
+                    - (lead_trim * 2.5)
+                )
 
-            # Stop extending if candidate has grown much longer than the recited audio
-            if len(concat_words) > len(active_norm_words) * 2.2 + 6:
-                break
+                if score > best_score:
+                    best_score = score
+                    best_span = (i, j)
+                    best_word_slice = (lead_trim, len(active_asr_words))
 
+                # Stop extending if candidate has grown much longer than the recited audio
+                if len(concat_words) > len(sub_norm_words) * 2.2 + 6:
+                    break
+
+    active_asr_words = active_asr_words[best_word_slice[0] : best_word_slice[1]]
+    active_norm_words = [w["norm"] for w in active_asr_words]
     start_ayah_idx, end_ayah_idx = best_span
     selected_ayahs = ayah_entries[start_ayah_idx : end_ayah_idx + 1]
 
@@ -635,6 +668,12 @@ def main():
         help="Quran Mushaf page number (1..604), e.g., 350 (Surah An-Noor) or 593 (Surah Al-Fajr)",
     )
     parser.add_argument(
+        "--pages",
+        type=str,
+        default=None,
+        help="Comma-separated list of Mushaf page numbers visited during recording (e.g. '593,594')",
+    )
+    parser.add_argument(
         "--audio",
         type=str,
         default=None,
@@ -672,16 +711,30 @@ def main():
 
     args = parser.parse_args()
 
-    # 1. Get Mushaf Page Number
+    # 1. Get Mushaf Page Number(s)
+    page_numbers: List[int] = []
+    if args.pages:
+        for part in args.pages.split(","):
+            part = part.strip()
+            if part.isdigit():
+                p = int(part)
+                if 1 <= p <= 604 and p not in page_numbers:
+                    page_numbers.append(p)
+
     page_number = args.page
-    if page_number is None:
+    if page_number is not None and 1 <= page_number <= 604 and page_number not in page_numbers:
+        page_numbers.append(page_number)
+
+    if not page_numbers:
         if args.json:
-            print(json.dumps({"error": "Missing --page parameter"}))
+            print(json.dumps({"error": "Missing --page or --pages parameter"}))
             sys.exit(1)
         raw_page = input("Enter Mushaf Page Number (1-604) [e.g. 593 for Al-Fajr, 350 for An-Noor]: ").strip()
-        page_number = int(raw_page) if raw_page else 593
+        p = int(raw_page) if raw_page else 593
+        page_numbers = [p]
 
-    page_ayahs = load_page_ayahs(page_number)
+    page_number = page_numbers[0]
+    page_ayahs = load_pages_ayahs(page_numbers)
     if not args.json:
         surahs_on_page = sorted(
             list({f"{a['surah_name']} (#{a['surah_number']})" for a in page_ayahs})
