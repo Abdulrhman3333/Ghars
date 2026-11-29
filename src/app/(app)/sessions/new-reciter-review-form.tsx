@@ -2,21 +2,33 @@
 
 import { useActionState, useState } from 'react';
 import ar from '@/messages/ar.json';
+import { DEFAULT_MUSHAF_PAGE } from '@/lib/config';
 import { createReciterReviewSession } from '@/lib/actions/sessions';
 import { FormMessage } from '@/components/form-feedback';
+import { toArabicDigits } from '@/lib/utils';
 import type { ActionState } from '@/types';
+
+export type ReciterReviewContactOption = {
+  personId: string;
+  name: string;
+  code: string;
+};
 
 const initial: ActionState = {};
 
 export function NewReciterReviewForm({
   defaultTeacherCode = '',
+  contacts = [],
 }: {
   defaultTeacherCode?: string;
+  contacts?: ReciterReviewContactOption[];
 }) {
   const [state, action, pending] = useActionState(createReciterReviewSession, initial);
   const [deliveryMode, setDeliveryMode] = useState<'direct' | 'public'>(
     defaultTeacherCode ? 'direct' : 'direct',
   );
+  const [selectedTeacherId, setSelectedTeacherId] = useState('');
+  const [codeValue, setCodeValue] = useState(defaultTeacherCode);
 
   return (
     <form action={action} className="space-y-3">
@@ -31,7 +43,7 @@ export function NewReciterReviewForm({
             type="number"
             min={1}
             max={604}
-            defaultValue={593}
+            defaultValue={DEFAULT_MUSHAF_PAGE}
             dir="ltr"
             required
             className="field-input"
@@ -68,26 +80,55 @@ export function NewReciterReviewForm({
               dir="ltr"
               autoComplete="off"
               maxLength={6}
-              defaultValue={defaultTeacherCode}
-              required={deliveryMode === 'direct'}
+              value={codeValue}
+              onChange={(e) => {
+                setCodeValue(e.target.value);
+                if (e.target.value.trim()) setSelectedTeacherId('');
+              }}
+              required={deliveryMode === 'direct' && !selectedTeacherId}
               placeholder="000000"
               className="field-input"
             />
           </div>
-          <div>
-            <label htmlFor="teacherAlias" className="field-label">
-              {ar.sessions.personNameLabel}
-            </label>
-            <input
-              id="teacherAlias"
-              name="name"
-              type="text"
-              minLength={2}
-              maxLength={100}
-              placeholder={ar.sessions.personNamePlaceholder}
-              className="field-input"
-            />
-          </div>
+          {contacts.length > 0 ? (
+            <div>
+              <label htmlFor="teacherIdSelect" className="field-label">
+                {ar.profile.autoAccept.pickFromContacts}
+              </label>
+              <select
+                id="teacherIdSelect"
+                name="teacherId"
+                value={selectedTeacherId}
+                onChange={(e) => {
+                  setSelectedTeacherId(e.target.value);
+                  if (e.target.value) setCodeValue('');
+                }}
+                className="field-input"
+              >
+                <option value="">{ar.profile.autoAccept.pickFromContacts}</option>
+                {contacts.map((c) => (
+                  <option key={c.personId} value={c.personId}>
+                    {c.name} {c.code ? `(#${toArabicDigits(c.code)})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div>
+              <label htmlFor="teacherAlias" className="field-label">
+                {ar.sessions.personNameLabel}
+              </label>
+              <input
+                id="teacherAlias"
+                name="name"
+                type="text"
+                minLength={2}
+                maxLength={100}
+                placeholder={ar.sessions.personNamePlaceholder}
+                className="field-input"
+              />
+            </div>
+          )}
         </div>
       )}
 

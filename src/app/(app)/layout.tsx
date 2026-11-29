@@ -13,7 +13,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const isAdmin = (roles ?? []).some((r) => r.role === 'admin');
 
   return (
-    <AppShell isCommittee={isCommittee} isAdmin={isAdmin}>
+    <AppShell isCommittee={isCommittee} isAdmin={isAdmin} isSignedIn={!!user}>
       {children}
     </AppShell>
   );

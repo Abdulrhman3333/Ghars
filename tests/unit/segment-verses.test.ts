@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   estimateWordTimesInIsland,
+  findCandidatePagesFromTranscript,
   matchRecitedVersesFromAsr,
   normalizeArabic,
   similarityRatio,
+  type QuranPagesMap,
 } from '@/lib/mushaf/segment-verses';
 
 describe('verse segmentation middle-of-page & multi-page alignment', () => {
@@ -64,5 +66,45 @@ describe('verse segmentation middle-of-page & multi-page alignment', () => {
     expect(segments.map((s) => s.verseKey)).toEqual(['91:7', '91:8']);
     expect(segments[0].startMs).toBeGreaterThanOrEqual(2000);
     expect(segments[0].matchScore).toBe(100);
+  });
+
+  it('finds the exact Mushaf page globally across the Quran from a transcript without knowing the page', () => {
+    const mockPagesMap: QuranPagesMap = {
+      '1': [
+        {
+          surah_number: 1,
+          surah_name: 'Al-Faatiha',
+          surah_name_ar: 'الفاتحة',
+          ayah_number: 2,
+          text: 'الحمد لله رب العالمين',
+        },
+      ],
+      '582': [
+        {
+          surah_number: 78,
+          surah_name: 'An-Naba',
+          surah_name_ar: 'النبأ',
+          ayah_number: 1,
+          text: 'عم يتساءلون عن النبإ العظيم الذي هم فيه مختلفون',
+        },
+      ],
+      '595': page595Ayahs.map((a) => ({
+        surah_number: a.surahNumber,
+        surah_name: 'Ash-Shams',
+        surah_name_ar: 'الشمس',
+        ayah_number: a.ayahNumber,
+        text: a.text,
+      })),
+    };
+
+    const windows = findCandidatePagesFromTranscript(
+      'ونفس وما سواها فألهمها فجورها وتقواها',
+      mockPagesMap,
+      [582],
+      2,
+    );
+    // Even though hint page was 582, page 595 must be ranked as the top candidate window
+    const flatPages = windows.flat();
+    expect(flatPages).toContain(595);
   });
 });

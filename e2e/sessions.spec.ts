@@ -31,7 +31,9 @@ test('a student marks a recitation, sends it, and the teacher accepts it', async
 
   const word = student.locator('.qw:not(.blocked)').first();
   const location = (await word.getAttribute('data-loc')) ?? '';
-  await word.click();
+  await word.dispatchEvent('pointerdown');
+  await student.waitForTimeout(450);
+  await word.dispatchEvent('pointerup');
   await expect(student.locator(`.qw[data-loc="${location}"]`)).toHaveCSS('color', 'rgb(239, 68, 68)');
 
   await student.getByRole('button', { name: 'إنهاء وإرسال الجلسة' }).click();

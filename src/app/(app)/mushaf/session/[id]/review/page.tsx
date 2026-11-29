@@ -23,6 +23,17 @@ type SessionRow = {
   session_date: string;
   range_start: string | null;
   range_end: string | null;
+  general_notes: string | null;
+};
+
+type PeerReviewRow = {
+  id: string;
+  step_order: number;
+  requester_id: string;
+  reviewer_id: string;
+  status: 'pending' | 'approved' | 'annotated_returned' | 'escalated';
+  notes: string | null;
+  created_at: string;
 };
 
 type ErrorRow = {
@@ -44,18 +55,32 @@ export default async function SessionReviewPage({ params }: { params: Promise<{ 
 
   const { data: sessionData } = await supabase
     .from('mushaf_sessions')
-    .select('id, state, reciter_id, listener_id, session_date, range_start, range_end')
+    .select('id, state, reciter_id, listener_id, session_date, range_start, range_end, general_notes')
     .eq('id', id)
     .single();
   const session = sessionData as unknown as SessionRow | null;
-  // the two participants can open the review; drafts are listener-only (RLS);
-  // an accepted viewer on the reciter's list may review read-only too
   if (!session) notFound();
+
+  const { data: peerReviewData } = await supabase
+    .from('session_peer_reviews')
+    .select('id, step_order, requester_id, reviewer_id, status, notes, created_at')
+    .eq('session_id', id)
+    .order('step_order')
+    .returns<PeerReviewRow[]>();
+  const peerReviews = peerReviewData ?? [];
+  const isPeerParticipant = peerReviews.some(
+    (pr) => pr.reviewer_id === me.id || pr.requester_id === me.id,
+  );
+
+  // the two participants or a peer reviewer can open the review; an accepted viewer on the reciter's list may review read-only too
   const viewer =
     session.listener_id !== me.id &&
     session.reciter_id !== me.id &&
+    !isPeerParticipant &&
     (await isAcceptedViewer(supabase, session.reciter_id, me.id));
-  if (!viewer && session.listener_id !== me.id && session.reciter_id !== me.id) notFound();
+  if (!viewer && !isPeerParticipant && session.listener_id !== me.id && session.reciter_id !== me.id) {
+    notFound();
+  }
 
   const isReciter = session.reciter_id === me.id;
 
@@ -174,10 +199,16 @@ export default async function SessionReviewPage({ params }: { params: Promise<{ 
             {ar.sessions.states[session.state]}
           </span>
           {session.state !== 'draft' && (other as { user_code: string } | null)?.user_code && (
-            <span className="mr-2">
-              {isReciter
-                ? `${ar.sessions.from}: ${alias?.name ?? (other as { user_code: string }).user_code}`
-                : `${ar.sessions.to}: ${alias?.name ?? (other as { user_code: string }).user_code}`}
+            <span className="mr-2 inline-flex items-baseline gap-1">
+              <span>
+                {isReciter ? ar.sessions.from : ar.sessions.to}:{' '}
+                {alias?.name ?? toArabicDigits((other as { user_code: string }).user_code)}
+              </span>
+              {alias?.name && (
+                <small className="font-mono text-xs text-ink/50" dir="ltr">
+                  #{toArabicDigits((other as { user_code: string }).user_code)}
+                </small>
+              )}
             </span>
           )}
         </p>
@@ -187,6 +218,52 @@ export default async function SessionReviewPage({ params }: { params: Promise<{ 
           </p>
         )}
       </header>
+
+      {session.general_notes && (
+        <section className="card space-y-1.5 border-amber-brand/40 p-4">
+          <h2 className="text-sm font-bold text-gold-dark">{ar.sessions.generalNotesLabel}:</h2>
+          <p className="whitespace-pre-line text-sm leading-relaxed text-ink">{session.general_notes}</p>
+        </section>
+      )}
+
+      {peerReviews.length > 0 && (
+        <section className="card space-y-3 p-4">
+          <h2 className="text-sm font-bold text-gold-dark">{ar.sessions.peerReviewTitle}:</h2>
+          <ul className="divide-y divide-sand">
+            {peerReviews.map((pr) => {
+              const badgeLabel =
+                pr.status === 'approved'
+                  ? ar.sessions.peerApprovedBadge
+                  : pr.status === 'annotated_returned'
+                    ? ar.sessions.peerReturnedBadge
+                    : pr.status === 'escalated'
+                      ? ar.sessions.peerEscalatedBadge
+                      : ar.sessions.peerPendingBadge;
+              const badgeTone =
+                pr.status === 'approved'
+                  ? 'bg-emerald-100 text-success'
+                  : pr.status === 'annotated_returned'
+                    ? 'bg-amber-100 text-amber-900'
+                    : 'bg-sand text-gold-dark';
+              return (
+                <li key={pr.id} className="space-y-1 py-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-ink">
+                      #{toArabicDigits(pr.step_order)}
+                    </span>
+                    <span className={`rounded-full px-2.5 py-0.5 font-bold ${badgeTone}`}>
+                      {badgeLabel}
+                    </span>
+                  </div>
+                  {pr.notes && (
+                    <p className="whitespace-pre-line text-ink/80">{pr.notes}</p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
       {counts.size > 0 && (
         <section className="card flex flex-wrap items-center gap-2 p-4">

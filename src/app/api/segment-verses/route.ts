@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -8,13 +8,29 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import {
   estimateWordTimesInIsland,
+  findCandidatePagesFromTranscript,
   matchRecitedVersesFromAsr,
   normalizeArabic,
   type AsrWord,
+  type QuranPagesMap,
   type SegmentResult,
 } from '@/lib/mushaf/segment-verses';
 
 const execFileAsync = promisify(execFile);
+
+let cachedPagesMap: QuranPagesMap | null = null;
+async function getQuranPagesMap(repoRoot: string): Promise<QuranPagesMap | null> {
+  if (cachedPagesMap) return cachedPagesMap;
+  const filePath = path.join(repoRoot, 'verses_segmentation', 'quran_pages.json');
+  if (!existsSync(filePath)) return null;
+  try {
+    const raw = await readFile(filePath, 'utf-8');
+    cachedPagesMap = JSON.parse(raw) as QuranPagesMap;
+    return cachedPagesMap;
+  } catch {
+    return null;
+  }
+}
 
 function resolvePythonBinary(repoRoot: string): string | null {
   const candidates = [
@@ -43,22 +59,40 @@ async function segmentVersesInNode(
   pages: number[],
   clientTranscript: string | null,
   supabase: Awaited<ReturnType<typeof createClient>>,
-): Promise<{ transcript: string; segments: SegmentResult[] }> {
+  repoRoot: string,
+): Promise<{ detectedStartPage: number; transcript: string; segments: SegmentResult[] }> {
+  let targetPages = [...pages];
+
+  // If the client captured a transcript (e.g. via Web Speech API), run Stage 1 global N-gram search
+  // across all 604 pages so the user does NOT have to be on the exact Mushaf page while recording!
+  if (clientTranscript && normalizeArabic(clientTranscript).length >= 4) {
+    const pagesMap = await getQuranPagesMap(repoRoot);
+    if (pagesMap) {
+      const candidateWindows = findCandidatePagesFromTranscript(clientTranscript, pagesMap, pages, 3);
+      for (const win of candidateWindows) {
+        for (const p of win) {
+          if (!targetPages.includes(p)) targetPages.push(p);
+        }
+      }
+    }
+  }
+
   const { data: words } = await supabase
     .from('quran_words')
     .select('verse_key, word_position, text_uthmani, page')
-    .in('page', pages)
+    .in('page', targetPages)
     .order('page')
     .order('verse_key')
     .order('word_position');
 
   if (!words || words.length === 0) {
-    return { transcript: '', segments: [] };
+    return { detectedStartPage: pages[0] ?? 582, transcript: '', segments: [] };
   }
 
-  // Group words by verse in reading order across all visited pages
+  // Group words by verse in reading order across all target pages
   const verseOrder: string[] = [];
   const verseWords = new Map<string, string[]>();
+  const versePage = new Map<string, number>();
   const sortedWords = [...words].sort((a, b) => {
     const [ca, va] = a.verse_key.split(':').map(Number);
     const [cb, vb] = b.verse_key.split(':').map(Number);
@@ -68,6 +102,7 @@ async function segmentVersesInNode(
     if (!verseWords.has(w.verse_key)) {
       verseOrder.push(w.verse_key);
       verseWords.set(w.verse_key, []);
+      versePage.set(w.verse_key, w.page);
     }
     verseWords.get(w.verse_key)!.push(w.text_uthmani);
   }
@@ -139,6 +174,7 @@ async function segmentVersesInNode(
       verseKey: vKey,
       surahNumber,
       ayahNumber,
+      pageNumber: versePage.get(vKey) ?? pages[0] ?? 582,
       text,
       normText,
       normWords,
@@ -179,6 +215,7 @@ async function segmentVersesInNode(
     const segments = matchRecitedVersesFromAsr(asrWords, ayahEntries, totalSec);
     if (segments.length > 0) {
       return {
+        detectedStartPage: segments[0]?.pageNumber ?? pages[0] ?? 582,
         transcript: cleanClientWords.join(' '),
         segments,
       };
@@ -237,8 +274,10 @@ async function segmentVersesInNode(
 
   const selectedVerses = ayahEntries.slice(bestStartIdx, bestStartIdx + bestCount);
   if (selectedVerses.length === 0) {
-    return { transcript: '', segments: [] };
+    return { detectedStartPage: pages[0] ?? 582, transcript: '', segments: [] };
   }
+
+  const detectedStartPage = selectedVerses[0]?.pageNumber ?? pages[0] ?? 582;
 
   if (islands.length === selectedVerses.length) {
     const segments: SegmentResult[] = selectedVerses.map((v, idx) => {
@@ -249,6 +288,7 @@ async function segmentVersesInNode(
         verseKey: v.verseKey,
         surahNumber: v.surahNumber,
         ayahNumber: v.ayahNumber,
+        pageNumber: v.pageNumber,
         startMs: Math.max(0, Math.round(padS * 1000)),
         endMs: Math.max(1, Math.round(padE * 1000)),
         text: v.text,
@@ -256,6 +296,7 @@ async function segmentVersesInNode(
       };
     });
     return {
+      detectedStartPage,
       transcript: selectedVerses.map((v) => v.text).join(' '),
       segments,
     };
@@ -289,6 +330,7 @@ async function segmentVersesInNode(
     verseKey: v.verseKey,
     surahNumber: v.surahNumber,
     ayahNumber: v.ayahNumber,
+    pageNumber: v.pageNumber,
     startMs: Math.max(0, Math.round(boundaries[idx] * 1000)),
     endMs: Math.max(Math.round(boundaries[idx] * 1000) + 50, Math.round(boundaries[idx + 1] * 1000)),
     text: v.text,
@@ -296,6 +338,7 @@ async function segmentVersesInNode(
   }));
 
   return {
+    detectedStartPage,
     transcript: selectedVerses.map((v) => v.text).join(' '),
     segments,
   };
@@ -395,8 +438,18 @@ export async function POST(request: Request) {
 
   // 2. Serverless / fallback: Node segmentation (uses clientTranscript if available, or acoustic alignment)
   try {
-    const fallbackResult = await segmentVersesInNode(buffer, pages, clientTranscript, supabase);
-    return NextResponse.json({ page: primaryPage, pages, ...fallbackResult });
+    const fallbackResult = await segmentVersesInNode(
+      buffer,
+      pages,
+      clientTranscript,
+      supabase,
+      repoRoot,
+    );
+    return NextResponse.json({
+      page: fallbackResult.detectedStartPage,
+      pages,
+      ...fallbackResult,
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Segmentation failed';
     return NextResponse.json({ error: msg }, { status: 500 });

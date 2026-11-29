@@ -65,7 +65,7 @@ export default async function AdminUsersPage({
                   <p className="font-mono text-xs text-ink/60" dir="ltr">{toArabicDigits(u.user_code)} · {u.email}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {(['examiner', 'admin'] as const).map((role) => {
+                  {(['corrector', 'examiner', 'admin'] as const).map((role) => {
                     const has = mine.includes(role);
                     return (
                       <form key={role} action={setRole}>

@@ -180,8 +180,8 @@ async function applyPendingMarkChanges(
   supabase: Awaited<ReturnType<typeof createClient>>,
   sessionId: string,
   rawChanges: FormDataEntryValue | null,
-  expectedFlow: 'teacher_marks' | 'reciter_review',
-  expectedState: 'draft' | 'teacher_review',
+  expectedFlow?: 'teacher_marks' | 'reciter_review',
+  expectedState?: 'draft' | 'teacher_review',
 ): Promise<{ error?: string }> {
   if (typeof rawChanges !== 'string' || !rawChanges.trim()) return {};
   let changes: z.infer<typeof localChangeSchema>[] = [];
@@ -206,24 +206,41 @@ async function applyPendingMarkChanges(
     .select('id, reciter_id, listener_id, state, session_flow')
     .eq('id', sessionId)
     .single();
-  if (
-    !session ||
-    session.listener_id !== me.id ||
-    session.session_flow !== expectedFlow ||
-    session.state !== expectedState
-  ) {
+  if (!session) {
+    return { error: ar.common.unexpected };
+  }
+
+  const isPrimaryListener =
+    session.listener_id === me.id &&
+    (!expectedFlow || session.session_flow === expectedFlow) &&
+    (!expectedState || session.state === expectedState);
+
+  let isPendingPeerReviewer = false;
+  if (!isPrimaryListener) {
+    const { data: peerRow } = await supabase
+      .from('session_peer_reviews')
+      .select('id')
+      .eq('session_id', sessionId)
+      .eq('reviewer_id', me.id)
+      .eq('status', 'pending')
+      .limit(1)
+      .maybeSingle();
+    isPendingPeerReviewer = !!peerRow;
+  }
+
+  if (!isPrimaryListener && !isPendingPeerReviewer) {
     return { error: ar.common.unexpected };
   }
 
   const removedIds = new Set(changes.flatMap((change) => change.removeIds));
-  const removeIds = [...removedIds];
   const insertIdSet = new Set(changes.map((change) => change.insertId).filter((id): id is string => id !== null));
   const cancelledInsertIds = new Set([...removedIds].filter((id) => insertIdSet.has(id)));
-  if (removeIds.length > 0) {
+  const dbRemoveIds = [...removedIds].filter((id) => !insertIdSet.has(id));
+  if (dbRemoveIds.length > 0) {
     const { error: deleteError } = await supabase
       .from('mushaf_errors')
       .delete()
-      .in('id', removeIds);
+      .in('id', dbRemoveIds);
     if (deleteError) return { error: ar.common.unexpected };
   }
 
@@ -248,12 +265,80 @@ async function applyPendingMarkChanges(
   return {};
 }
 
-/** Sends a draft session to its reciter (or auto-accepts it when the reciter trusts the listener). */
+async function resolvePeerReviewerId(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  formData: FormData,
+  meId: string,
+): Promise<{ peerId: string | null; error?: string }> {
+  const peerPersonId = z.string().uuid().safeParse(formData.get('peerPersonId'));
+  if (peerPersonId.success) {
+    if (peerPersonId.data === meId) return { peerId: null, error: ar.sessions.selfError };
+    return { peerId: peerPersonId.data };
+  }
+  const codeParsed = userCodeSchema.safeParse(formData.get('peerCode') ?? '');
+  if (!codeParsed.success) {
+    return { peerId: null, error: codeParsed.error.issues[0]?.message ?? ar.common.unexpected };
+  }
+  const { data: lookedUpId, error: lookupError } = await supabase.rpc('lookup_user_by_code', {
+    p_code: codeParsed.data,
+  });
+  if (lookupError || !lookedUpId) return { peerId: null, error: ar.sessions.notFound };
+  if (lookedUpId === meId) return { peerId: null, error: ar.sessions.selfError };
+  return { peerId: lookedUpId as string };
+}
+
+async function insertPeerReviewStep(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  sessionId: string,
+  requesterId: string,
+  reviewerId: string,
+  notes: string | null,
+): Promise<{ error?: string }> {
+  const { data: latestStep } = await supabase
+    .from('session_peer_reviews')
+    .select('step_order')
+    .eq('session_id', sessionId)
+    .order('step_order', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const nextStep = (latestStep?.step_order ?? 0) + 1;
+
+  const { error } = await supabase.from('session_peer_reviews').insert({
+    session_id: sessionId,
+    step_order: nextStep,
+    requester_id: requesterId,
+    reviewer_id: reviewerId,
+    status: 'pending',
+    notes,
+  });
+  if (error) return { error: ar.common.unexpected };
+  return {};
+}
+
+/** Sends a draft session to its reciter (or to a peer teacher, or both). */
 export async function sendSession(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const parsed = z.string().uuid().safeParse(formData.get('sessionId'));
   if (!parsed.success) return { error: ar.common.unexpected };
 
+  const target = String(formData.get('finishTarget') ?? 'student'); // 'student' | 'peer' | 'both'
+  const rawNotes = String(formData.get('generalNotes') ?? '').trim();
+  const generalNotes = rawNotes.length > 0 ? rawNotes.slice(0, 4000) : null;
+
   const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { error: ar.common.unexpected };
+  const { data: me } = await supabase.from('users').select('id').eq('auth_user_id', user.id).single();
+  if (!me) return { error: ar.common.unexpected };
+
+  let peerId: string | null = null;
+  if (target === 'peer' || target === 'both') {
+    const resolved = await resolvePeerReviewerId(supabase, formData, me.id);
+    if (resolved.error || !resolved.peerId) return { error: resolved.error ?? ar.sessions.notFound };
+    peerId = resolved.peerId;
+  }
+
   const applied = await applyPendingMarkChanges(
     supabase,
     parsed.data,
@@ -262,6 +347,24 @@ export async function sendSession(_prev: ActionState, formData: FormData): Promi
     'draft',
   );
   if (applied.error) return applied;
+
+  if (generalNotes !== null) {
+    await supabase
+      .from('mushaf_sessions')
+      .update({ general_notes: generalNotes })
+      .eq('id', parsed.data);
+  }
+
+  if (peerId) {
+    const peerRes = await insertPeerReviewStep(supabase, parsed.data, me.id, peerId, generalNotes);
+    if (peerRes.error) return peerRes;
+  }
+
+  if (target === 'peer') {
+    revalidatePath('/sessions');
+    revalidatePath(`/mushaf/session/${parsed.data}/review`);
+    return { success: 'peer_sent' };
+  }
 
   const { data, error } = await supabase.rpc('send_session', { p_session_id: parsed.data });
   if (error) {
@@ -272,12 +375,30 @@ export async function sendSession(_prev: ActionState, formData: FormData): Promi
   return { success: data === 'accepted' ? 'accepted' : 'pending' };
 }
 
-/** Returns a teacher-reviewed `reciter_review` session (with marks and word voice corrections) to the student. */
+/** Returns a teacher-reviewed `reciter_review` session (with marks, notes, and optional peer escalation) to the student or peer teacher. */
 export async function returnTeacherReview(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const parsed = z.string().uuid().safeParse(formData.get('sessionId'));
   if (!parsed.success) return { error: ar.common.unexpected };
 
+  const target = String(formData.get('finishTarget') ?? 'student'); // 'student' | 'peer' | 'both'
+  const rawNotes = String(formData.get('generalNotes') ?? '').trim();
+  const generalNotes = rawNotes.length > 0 ? rawNotes.slice(0, 4000) : null;
+
   const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { error: ar.common.unexpected };
+  const { data: me } = await supabase.from('users').select('id').eq('auth_user_id', user.id).single();
+  if (!me) return { error: ar.common.unexpected };
+
+  let peerId: string | null = null;
+  if (target === 'peer' || target === 'both') {
+    const resolved = await resolvePeerReviewerId(supabase, formData, me.id);
+    if (resolved.error || !resolved.peerId) return { error: resolved.error ?? ar.sessions.notFound };
+    peerId = resolved.peerId;
+  }
+
   const applied = await applyPendingMarkChanges(
     supabase,
     parsed.data,
@@ -287,12 +408,92 @@ export async function returnTeacherReview(_prev: ActionState, formData: FormData
   );
   if (applied.error) return applied;
 
+  if (generalNotes !== null) {
+    await supabase
+      .from('mushaf_sessions')
+      .update({ general_notes: generalNotes })
+      .eq('id', parsed.data);
+  }
+
+  if (peerId) {
+    const peerRes = await insertPeerReviewStep(supabase, parsed.data, me.id, peerId, generalNotes);
+    if (peerRes.error) return peerRes;
+  }
+
+  if (target === 'peer') {
+    revalidatePath('/sessions');
+    revalidatePath(`/mushaf/session/${parsed.data}/review`);
+    return { success: 'peer_sent' };
+  }
+
   const { error } = await supabase.rpc('return_session_to_reciter', { p_session_id: parsed.data });
   if (error) return { error: ar.common.unexpected };
 
   revalidatePath('/sessions');
   revalidatePath(`/mushaf/session/${parsed.data}/review`);
   return { success: 'returned' };
+}
+
+/**
+ * Completes a peer review step: a reviewing teacher can approve ('approved'),
+ * return with additional annotations/notes ('annotated_returned'), or escalate to another teacher ('escalated').
+ */
+export async function completePeerReview(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const sessionId = z.string().uuid().safeParse(formData.get('sessionId'));
+  const peerReviewId = z.string().uuid().safeParse(formData.get('peerReviewId'));
+  if (!sessionId.success || !peerReviewId.success) return { error: ar.common.unexpected };
+
+  const decisionRaw = String(formData.get('decision') ?? 'approved');
+  const decision: 'approved' | 'annotated_returned' | 'escalated' =
+    decisionRaw === 'annotated_returned'
+      ? 'annotated_returned'
+      : decisionRaw === 'escalated'
+        ? 'escalated'
+        : 'approved';
+  const rawNotes = String(formData.get('notes') ?? '').trim();
+  const notes = rawNotes.length > 0 ? rawNotes.slice(0, 4000) : null;
+
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { error: ar.common.unexpected };
+  const { data: me } = await supabase.from('users').select('id').eq('auth_user_id', user.id).single();
+  if (!me) return { error: ar.common.unexpected };
+
+  let nextPeerId: string | null = null;
+  if (decision === 'escalated') {
+    const resolved = await resolvePeerReviewerId(supabase, formData, me.id);
+    if (resolved.error || !resolved.peerId) return { error: resolved.error ?? ar.sessions.notFound };
+    nextPeerId = resolved.peerId;
+  }
+
+  const applied = await applyPendingMarkChanges(
+    supabase,
+    sessionId.data,
+    formData.get('changes'),
+  );
+  if (applied.error) return applied;
+
+  const { error: updateErr } = await supabase
+    .from('session_peer_reviews')
+    .update({
+      status: decision,
+      notes,
+      completed_at: new Date().toISOString(),
+    })
+    .eq('id', peerReviewId.data)
+    .eq('reviewer_id', me.id);
+  if (updateErr) return { error: ar.common.unexpected };
+
+  if (decision === 'escalated' && nextPeerId) {
+    const escRes = await insertPeerReviewStep(supabase, sessionId.data, me.id, nextPeerId, notes);
+    if (escRes.error) return escRes;
+  }
+
+  revalidatePath('/sessions');
+  revalidatePath(`/mushaf/session/${sessionId.data}/review`);
+  return { success: decision === 'escalated' ? 'peer_sent' : 'peer_completed' };
 }
 
 /** Claims / begins teacher review on a `reciter_review` session and redirects to its start page. */
@@ -427,20 +628,37 @@ export async function uploadSessionRecording(formData: FormData): Promise<Action
       return { error: ar.sessions.audio.invalidSegments };
     }
 
-    // Automatically link the session range_start and range_end to the first and last detected verse
+    // Automatically link the session range_start, range_end, and detected start_page to the first and last detected verse
     if (session.session_flow === 'reciter_review' && session.state === 'draft') {
       const firstVerseKey = segments[0].verseKey;
       const lastVerseKey = segments[segments.length - 1].verseKey;
       const [startWords, endWords] = await Promise.all([
-        supabase.from('quran_words').select('location').eq('verse_key', firstVerseKey).order('word_position').limit(1),
-        supabase.from('quran_words').select('location').eq('verse_key', lastVerseKey).order('word_position', { ascending: false }).limit(1),
+        supabase
+          .from('quran_words')
+          .select('location, page')
+          .eq('verse_key', firstVerseKey)
+          .order('word_position')
+          .limit(1),
+        supabase
+          .from('quran_words')
+          .select('location')
+          .eq('verse_key', lastVerseKey)
+          .order('word_position', { ascending: false })
+          .limit(1),
       ]);
       const rangeStart = startWords.data?.[0]?.location ?? null;
+      const detectedPage = startWords.data?.[0]?.page ?? null;
       const rangeEnd = endWords.data?.[0]?.location ?? null;
       if (rangeStart && rangeEnd) {
         await supabase
           .from('mushaf_sessions')
-          .update({ range_start: rangeStart, range_end: rangeEnd })
+          .update({
+            range_start: rangeStart,
+            range_end: rangeEnd,
+            ...(detectedPage && detectedPage >= 1 && detectedPage <= 604
+              ? { start_page: detectedPage }
+              : {}),
+          })
           .eq('id', sessionId.data);
       }
     }
@@ -501,12 +719,25 @@ export async function uploadWordCorrection(
     .select('id, reciter_id, listener_id, state, session_flow, start_page')
     .eq('id', sessionId.data)
     .single();
-  const editableReview =
-    session &&
+  let editableReview =
+    !!session &&
     session.listener_id === me.id &&
     ((session.session_flow === 'reciter_review' && session.state === 'teacher_review') ||
       (session.session_flow === 'teacher_marks' && session.state === 'draft'));
-  if (!editableReview) {
+
+  if (session && !editableReview) {
+    const { data: peerRow } = await supabase
+      .from('session_peer_reviews')
+      .select('id')
+      .eq('session_id', sessionId.data)
+      .eq('reviewer_id', me.id)
+      .eq('status', 'pending')
+      .limit(1)
+      .maybeSingle();
+    editableReview = !!peerRow;
+  }
+
+  if (!session || !editableReview) {
     return { error: ar.mushaf.sessionReadonly };
   }
 
@@ -579,5 +810,89 @@ export async function uploadWordCorrection(
       audioUrl: signed.data?.signedUrl ?? '',
       durationSeconds: inserted.duration_seconds,
     },
+  };
+}
+
+/**
+ * One-click flow from the Mushaf page: creates a draft `reciter_review` session, uploads the
+ * student's recorded audio & auto-detected verse segments, updates `start_page` to the detected page,
+ * and submits the session to the chosen teacher (or the general public queue).
+ */
+export async function createAndSubmitQuickRecitationSession(
+  formData: FormData,
+): Promise<ActionState & { sessionId?: string; detectedPage?: number }> {
+  const durationSeconds = z.coerce.number().int().min(1).max(1200).safeParse(formData.get('durationSeconds'));
+  const detectedPageParsed = z.coerce.number().int().min(1).max(604).safeParse(formData.get('detectedPage') ?? 582);
+  const startPage = detectedPageParsed.success ? detectedPageParsed.data : 582;
+  const deliveryModeRaw = String(formData.get('deliveryMode') ?? 'public');
+  const deliveryMode: 'direct' | 'public' = deliveryModeRaw === 'direct' ? 'direct' : 'public';
+  const audio = formData.get('audio');
+
+  if (!durationSeconds.success || !(audio instanceof File) || audio.size === 0) {
+    return { error: ar.sessions.audio.invalid };
+  }
+  if (audio.size > 50 * 1024 * 1024) return { error: ar.sessions.audio.tooLarge };
+
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { error: ar.sessions.audio.saveFailed };
+
+  const { data: me } = await supabase.from('users').select('id').eq('auth_user_id', user.id).single();
+  if (!me) return { error: ar.sessions.audio.saveFailed };
+
+  let listenerId: string | null = null;
+  if (deliveryMode === 'direct') {
+    const teacherIdParsed = z.string().uuid().safeParse(formData.get('teacherId'));
+    if (teacherIdParsed.success) {
+      listenerId = teacherIdParsed.data;
+    } else {
+      const codeParsed = userCodeSchema.safeParse(formData.get('teacherCode') ?? '');
+      if (!codeParsed.success) {
+        return { error: codeParsed.error.issues[0]?.message ?? ar.common.unexpected };
+      }
+      const { data: lookedUpId, error: lookupError } = await supabase.rpc('lookup_user_by_code', {
+        p_code: codeParsed.data,
+      });
+      if (lookupError) return { error: ar.common.unexpected };
+      listenerId = (lookedUpId as string | null) ?? null;
+    }
+    if (!listenerId) return { error: ar.sessions.notFound };
+    if (listenerId === me.id) return { error: ar.sessions.selfError };
+  }
+
+  const { data: session, error: sessionError } = await supabase
+    .from('mushaf_sessions')
+    .insert({
+      reciter_id: me.id,
+      listener_id: listenerId,
+      delivery_mode: deliveryMode,
+      session_flow: 'reciter_review',
+      start_page: startPage,
+    })
+    .select('id')
+    .single();
+
+  if (sessionError || !session) {
+    return { error: ar.sessions.teacherNotCertified };
+  }
+
+  const uploadForm = new FormData();
+  uploadForm.set('sessionId', session.id);
+  uploadForm.set('durationSeconds', String(durationSeconds.data));
+  uploadForm.set('segments', String(formData.get('segments') ?? '[]'));
+  uploadForm.set('submitToTeacher', 'true');
+  uploadForm.set('audio', audio);
+
+  const uploadRes = await uploadSessionRecording(uploadForm);
+  if (uploadRes.error) {
+    return { error: uploadRes.error };
+  }
+
+  return {
+    success: ar.sessions.audio.sentToTeacher,
+    sessionId: session.id,
+    detectedPage: startPage,
   };
 }

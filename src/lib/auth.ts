@@ -17,6 +17,24 @@ export async function requireAdmin(): Promise<{ id: string; user_code: string }>
 }
 
 /**
+ * Returns the signed-in user's profile id and public code, or `null` if the visitor is a guest.
+ */
+export async function getOptionalProfile(): Promise<{ id: string; user_code: string } | null> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return null;
+
+  const { data } = await supabase
+    .from('users')
+    .select('id, user_code')
+    .eq('auth_user_id', user.id)
+    .single();
+  return data ?? null;
+}
+
+/**
  * The signed-in user's profile id and public code. Names are private (self + admin only,
  * migration 0013) — pages address other users by `user_code`. Redirects to /login otherwise.
  */

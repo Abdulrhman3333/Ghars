@@ -13,7 +13,7 @@ test('the Mushaf page renders its lines with the Quran text', async ({ page }) =
   await expect(page.locator('.qw[data-loc="2:1:1"]')).toBeVisible();
 });
 
-test('a tapped word is marked, survives a reload, and can be unmarked', async ({ page }) => {
+test('a tapped word opens the letter popup and a long-press marks the whole word', async ({ page }) => {
   await login(page, accounts.student);
   await page.goto('/mushaf/2');
   await expect(page.locator('.mline').first()).toBeVisible({ timeout: 60_000 });
@@ -22,15 +22,34 @@ test('a tapped word is marked, survives a reload, and can be unmarked', async ({
   const location = await word.getAttribute('data-loc');
   expect(location).toMatch(/^\d+:\d+:\d+$/);
 
+  // Single tap opens the letter popup modal
   await word.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(location!)).toBeVisible();
+  await dialog.getByRole('button', { name: 'إغلاق' }).click();
+  await expect(dialog).toBeHidden();
+
+  // Long-press (~450ms) marks the whole word directly
+  await word.dispatchEvent('pointerdown');
+  await page.waitForTimeout(450);
+  await word.dispatchEvent('pointerup');
   await expect(page.locator(`.qw[data-loc="${location}"]`)).toHaveCSS('color', RED);
+
+  // Save marks to personal Mushaf notebook
+  await page.getByRole('button', { name: /حفظ العلامات/ }).click();
+  await expect(page.getByText('تم حفظ العلامات في حسابك.')).toBeVisible();
 
   await page.reload();
   await expect(page.locator(`.qw[data-loc="${location}"]`)).toHaveCSS('color', RED, { timeout: 60_000 });
 
-  // tapping the same type again removes the mark, leaving the account clean
-  await page.locator(`.qw[data-loc="${location}"]`).click();
-  await expect(page.locator(`.qw[data-loc="${location}"]`)).not.toHaveCSS('color', RED);
+  // Long-pressing the same word again removes the whole-word mark
+  const reloadedWord = page.locator(`.qw[data-loc="${location}"]`);
+  await reloadedWord.dispatchEvent('pointerdown');
+  await page.waitForTimeout(450);
+  await reloadedWord.dispatchEvent('pointerup');
+  await expect(reloadedWord).not.toHaveCSS('color', RED);
+  await page.getByRole('button', { name: /حفظ العلامات/ }).click();
 });
 
 test('the Bismillah words of al-Fatihah cannot be marked', async ({ page }) => {

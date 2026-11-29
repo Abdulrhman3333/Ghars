@@ -4,7 +4,7 @@
   "description": "منصة غرس لتعلم تلاوة أجزاء القرآن ومراجعة الأخطاء.",
   "lang": "ar",
   "dir": "rtl",
-  "start_url": "/home",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",

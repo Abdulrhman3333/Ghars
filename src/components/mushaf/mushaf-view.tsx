@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -8,6 +9,7 @@ import {
   useState,
   type CSSProperties,
   type MouseEvent,
+  type TouchEvent,
 } from 'react';
 import { useRouter } from 'next/navigation';
 import ar from '@/messages/ar.json';
@@ -16,12 +18,21 @@ import type { Line, LineItem, WordItem } from '@/lib/mushaf/model';
 import { clusterize } from '@/lib/mushaf/clusters';
 import { planLetter, planWord, type MarkPlan, type MarkRow, type Tool } from '@/lib/mushaf/plan';
 import {
+  clearSessionMarkChanges,
+  flushSessionMarkChanges,
   getSessionMarkChanges,
   mergeSessionMarkChanges,
   saveSessionMarkChange,
   type LocalMarkChange,
 } from '@/lib/mushaf/local-marks';
+import {
+  getDefaultAppearancePrefs,
+  loadAppearancePrefs,
+  type MushafAppearancePrefs,
+} from '@/lib/mushaf/appearance';
+import { savePersonalMarks } from '@/lib/actions/marks';
 import { uploadWordCorrection } from '@/lib/actions/sessions';
+import { QuickMushafRecorder, type QuickContactOption } from './quick-mushaf-recorder';
 import { fitLines } from './fit';
 import './mushaf.css';
 
@@ -38,6 +49,10 @@ export type WordCorrectionAudio = {
   audioUrl: string;
 };
 
+const EMPTY_CONTACTS: QuickContactOption[] = [];
+const EMPTY_SEGMENTS: VerseSegmentAudio[] = [];
+const EMPTY_WORD_CORRECTIONS: WordCorrectionAudio[] = [];
+
 type Props = {
   page: number;
   lines: Array<[number, Line]>;
@@ -48,13 +63,18 @@ type Props = {
   hrefBase: string;
   sessionId: string | null;
   canEdit: boolean;
+  isGuest?: boolean;
+  localStoreKey?: string;
+  contacts?: QuickContactOption[];
   studentAudioUrl?: string | null;
   verseSegments?: VerseSegmentAudio[];
   initialWordCorrections?: WordCorrectionAudio[];
 };
 
 const FONT_BASE = 'https://verses.quran.foundation/fonts/quran/hafs/v2/woff2';
-const LONG_PRESS_MS = 500;
+const LONG_PRESS_MS = 400;
+const MAX_CACHED_FONTS = 7;
+const SWIPE_MIN_X = 60;
 const AR_DIGITS = '٠١٢٣٤٥٦٧٨٩';
 const toAr = (n: number | string) => String(n).replace(/\d/g, (d) => AR_DIGITS[Number(d)]);
 
@@ -67,7 +87,7 @@ async function loadPageFont(page: number): Promise<string> {
     await face.load();
     document.fonts.add(face);
     fontFaces.set(page, face);
-    while (fontFaces.size > 3) {
+    while (fontFaces.size > MAX_CACHED_FONTS) {
       const oldest = fontFaces.keys().next().value;
       if (oldest === undefined || oldest === page) break;
       document.fonts.delete(fontFaces.get(oldest)!);
@@ -88,22 +108,45 @@ export function MushafView(props: Props) {
     hrefBase,
     sessionId,
     canEdit,
+    isGuest = false,
+    localStoreKey,
+    contacts = EMPTY_CONTACTS,
     studentAudioUrl = null,
-    verseSegments = [],
-    initialWordCorrections = [],
+    verseSegments = EMPTY_SEGMENTS,
+    initialWordCorrections = EMPTY_WORD_CORRECTIONS,
   } = props;
   const router = useRouter();
+  const storageKey = sessionId ?? localStoreKey ?? 'self';
 
   const typeById = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
-  const quickTypes = useMemo(
-    () => {
-      const priority = ['tanbeeh', 'talqeen', 'harakat_errors', 'tajweed'];
-      return priority
-        .map((code) => types.find((type) => type.code === code))
-        .filter((type): type is ErrorType => type !== undefined);
-    },
-    [types],
+  const [appearance, setAppearance] = useState<MushafAppearancePrefs>(() =>
+    getDefaultAppearancePrefs(types),
   );
+
+  useEffect(() => {
+    setAppearance(loadAppearancePrefs(types));
+    function onAppearanceChange() {
+      setAppearance(loadAppearancePrefs(types));
+    }
+    window.addEventListener('ghars:appearance-changed', onAppearanceChange);
+    return () => window.removeEventListener('ghars:appearance-changed', onAppearanceChange);
+  }, [types]);
+
+  const orderedTypes = useMemo(() => {
+    const byCode = new Map(types.map((t) => [t.code, t]));
+    const ordered = appearance.orderedTypeCodes
+      .map((code) => byCode.get(code))
+      .filter((t): t is ErrorType => t !== undefined);
+    const remaining = types.filter((t) => !appearance.orderedTypeCodes.includes(t.code));
+    return [...ordered, ...remaining];
+  }, [types, appearance.orderedTypeCodes]);
+
+  const quickTypes = useMemo(() => {
+    const hiddenSet = new Set(appearance.hiddenTypeCodes);
+    const visible = orderedTypes.filter((t) => !hiddenSet.has(t.code));
+    return visible.length > 0 ? visible : orderedTypes.slice(0, 1);
+  }, [orderedTypes, appearance.hiddenTypeCodes]);
+
   const defaultTool: Tool = quickTypes[0]?.id ?? types[0]?.id ?? 'erase';
 
   const [rows, setRows] = useState<MarkRow[]>(initialMarks);
@@ -119,6 +162,11 @@ export function MushafView(props: Props) {
   const [fontFor, setFontFor] = useState<number | null>(null);
   const [fontError, setFontError] = useState(false);
   const [modal, setModal] = useState<{ location: string; text: string } | null>(null);
+  const [unsavedCount, setUnsavedCount] = useState(0);
+  const [savingAll, setSavingAll] = useState(false);
+  const [leavePromptTarget, setLeavePromptTarget] = useState<string | null>(null);
+
+  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
   // Audio playback & Push-to-Talk state
   const [liveStudentUrl, setLiveStudentUrl] = useState<string | null>(studentAudioUrl);
@@ -246,19 +294,32 @@ export function MushafView(props: Props) {
     const seg = segmentByVerse.get(verseKey);
     if (!liveStudentUrl || !seg) return;
     stopAllAudio();
+
+    const orderedSegments = [...liveSegments].sort((a, b) => a.startMs - b.startMs);
+    const startIdx = orderedSegments.findIndex((s) => s.verseKey === verseKey);
+    const queue = startIdx >= 0 ? orderedSegments.slice(startIdx) : [seg];
+    const finalEndSec = queue[queue.length - 1]!.endMs / 1000;
+
     const audio = new Audio(liveStudentUrl);
     studentAudioRef.current = audio;
     audio.currentTime = seg.startMs / 1000;
     setPlayingVerseKey(verseKey);
     try {
       await audio.play();
-      const finishAt = seg.endMs / 1000;
       studentTimerRef.current = setInterval(() => {
-        if (audio.currentTime >= finishAt || audio.ended) {
+        const nowMs = audio.currentTime * 1000;
+        if (audio.currentTime >= finalEndSec || audio.ended) {
           audio.pause();
           if (studentTimerRef.current) clearInterval(studentTimerRef.current);
           studentTimerRef.current = null;
           setPlayingVerseKey(null);
+          return;
+        }
+        const currentSeg =
+          queue.find((s) => nowMs >= s.startMs - 50 && nowMs <= s.endMs + 100) ??
+          queue.find((s) => nowMs <= s.endMs);
+        if (currentSeg) {
+          setPlayingVerseKey((prev) => (prev === currentSeg.verseKey ? prev : currentSeg.verseKey));
         }
       }, 60);
     } catch {
@@ -354,8 +415,13 @@ export function MushafView(props: Props) {
       pttStartRef.current = Date.now();
       recorder.start(100);
       setPttRecording(true);
-    } catch {
-      flashBanner(ar.sessions.audio.unsupported);
+    } catch (err) {
+      const errName = err instanceof DOMException ? err.name : '';
+      if (errName === 'NotReadableError' || errName === 'TrackStartError' || errName === 'AbortError') {
+        flashBanner(ar.mushaf.pttCallBusyNotice);
+      } else {
+        flashBanner(ar.sessions.audio.unsupported);
+      }
     }
   }
 
@@ -375,18 +441,74 @@ export function MushafView(props: Props) {
   useEffect(() => {
     let cancelled = false;
     async function hydrate() {
-      if (!sessionId) {
-        commit(initialMarks);
-        return;
+      const changes = await getSessionMarkChanges(storageKey);
+      if (!cancelled) {
+        commit(mergeSessionMarkChanges(initialMarks, changes));
+        setUnsavedCount(isGuest ? 0 : changes.length);
       }
-      const changes = await getSessionMarkChanges(sessionId);
-      if (!cancelled) commit(mergeSessionMarkChanges(initialMarks, changes));
     }
     void hydrate();
     return () => {
       cancelled = true;
     };
-  }, [initialMarks, sessionId]);
+  }, [initialMarks, storageKey, isGuest]);
+
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('ghars:unsaved-count', { detail: { count: unsavedCount } }));
+  }, [unsavedCount]);
+
+  useEffect(() => {
+    if (isGuest || unsavedCount === 0) return;
+    function onBeforeUnload(e: BeforeUnloadEvent) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isGuest, unsavedCount]);
+
+  const handleSaveMarks = useCallback(async (): Promise<boolean> => {
+    if (isGuest) {
+      flashBanner(ar.mushaf.guestLocalNotice);
+      return true;
+    }
+    if (sessionId) {
+      const sendBtn = document.querySelector<HTMLButtonElement>('button[data-session-send="true"]');
+      if (sendBtn) {
+        sendBtn.click();
+        return true;
+      }
+    }
+    setSavingAll(true);
+    try {
+      await flushSessionMarkChanges(storageKey);
+      const changes = await getSessionMarkChanges(storageKey);
+      if (changes.length === 0) {
+        setUnsavedCount(0);
+        return true;
+      }
+      const res = await savePersonalMarks(changes);
+      if (res.error) {
+        flashBanner(res.error);
+        return false;
+      }
+      await clearSessionMarkChanges(storageKey);
+      setUnsavedCount(0);
+      flashBanner(ar.mushaf.savedMarks);
+      router.refresh();
+      return true;
+    } finally {
+      setSavingAll(false);
+    }
+  }, [isGuest, router, sessionId, storageKey]);
+
+  useEffect(() => {
+    function onRequestSave() {
+      void handleSaveMarks();
+    }
+    window.addEventListener('ghars:request-save', onRequestSave);
+    return () => window.removeEventListener('ghars:request-save', onRequestSave);
+  }, [handleSaveMarks]);
 
   useEffect(() => {
     let cancelled = false;
@@ -398,6 +520,23 @@ export function MushafView(props: Props) {
       cancelled = true;
     };
   }, [page]);
+
+  // Preload adjacent pages (Next.js route + QCF v2 fonts for page-1 and page+1) for instant swipes
+  useEffect(() => {
+    const prevPage = Math.max(1, page - 1);
+    const nextPage = Math.min(604, page + 1);
+    const timer = setTimeout(() => {
+      if (prevPage !== page) {
+        router.prefetch(`${hrefBase}${prevPage}`);
+        void loadPageFont(prevPage).catch(() => {});
+      }
+      if (nextPage !== page) {
+        router.prefetch(`${hrefBase}${nextPage}`);
+        void loadPageFont(nextPage).catch(() => {});
+      }
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [page, hrefBase, router]);
 
   const fontReady = fontFor === page;
   const familyStyle = { '--qcf': `'QCFV2 P${page}'` } as CSSProperties;
@@ -444,21 +583,66 @@ export function MushafView(props: Props) {
       }
     }
     commit(next);
-    if (sessionId) {
-      const change: LocalMarkChange = {
-        ...plan,
-        id: crypto.randomUUID(),
-        insertId,
-        createdAt: Date.now(),
-      };
-      setBusy(true);
-      void saveSessionMarkChange(sessionId, change).finally(() => setBusy(false));
+    const change: LocalMarkChange = {
+      ...plan,
+      id: crypto.randomUUID(),
+      insertId,
+      createdAt: Date.now(),
+    };
+    setBusy(true);
+    if (!isGuest) {
+      setUnsavedCount((c) => c + 1);
+    } else {
+      flashBanner(ar.mushaf.guestLocalNotice);
     }
+    void saveSessionMarkChange(storageKey, change).finally(() => setBusy(false));
   }
 
   function flashBanner(text: string) {
     setBanner(text);
     setTimeout(() => setBanner(null), 3000);
+  }
+
+  function navigateToPage(targetPage: number) {
+    if (targetPage < 1 || targetPage > 604 || targetPage === page) return;
+    const targetHref = `${hrefBase}${targetPage}`;
+    if (!isGuest && !sessionId && unsavedCount > 0) {
+      setLeavePromptTarget(targetHref);
+      return;
+    }
+    router.push(targetHref);
+  }
+
+  function onFrameClick(e: MouseEvent<HTMLDivElement>) {
+    const target = e.target as HTMLElement;
+    if (target.closest('.qw') || target.closest('.ayah') || target.closest('button')) return;
+    window.dispatchEvent(new CustomEvent('ghars:toggle-chrome'));
+  }
+
+  function onFrameTouchStart(e: TouchEvent<HTMLDivElement>) {
+    if (e.touches.length !== 1) return;
+    const touch = e.touches[0]!;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY, time: Date.now() };
+  }
+
+  function onFrameTouchEnd(e: TouchEvent<HTMLDivElement>) {
+    if (!touchStartRef.current || e.changedTouches.length !== 1) return;
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (pressLong.current) return;
+    const touch = e.changedTouches[0]!;
+    const deltaX = touch.clientX - start.x;
+    const deltaY = touch.clientY - start.y;
+    const elapsed = Date.now() - start.time;
+    if (elapsed > 900) return;
+    if (Math.abs(deltaX) >= SWIPE_MIN_X && Math.abs(deltaX) > Math.abs(deltaY) * 1.4) {
+      // RTL Mushaf book direction: swipe right (deltaX > 0) -> next page; swipe left (deltaX < 0) -> prev page
+      if (deltaX > 0 && page < 604) {
+        navigateToPage(page + 1);
+      } else if (deltaX < 0 && page > 1) {
+        navigateToPage(page - 1);
+      }
+    }
   }
 
   function onWordTap(item: WordItem) {
@@ -478,19 +662,21 @@ export function MushafView(props: Props) {
       return;
     }
     if (item.location.startsWith('1:1:')) return flashBanner(ar.mushaf.bismillahBlocked);
-    enqueue(() => planWord(rowsRef.current, item.location, tool, subtypeId));
+    // One click: open/pop up the letters modal so the user can accurately highlight individual letters
+    setModalTool(tool);
+    setModalSubtype(subtypeId);
+    setModal({ location: item.location, text: item.text });
+    setLastHighlightedWord({ location: item.location, text: item.text });
   }
 
   function startPress(item: WordItem) {
     pressLong.current = false;
     pressTimer.current = setTimeout(() => {
       pressLong.current = true;
-      if (navigator.vibrate) navigator.vibrate(10);
+      if (navigator.vibrate) navigator.vibrate(15);
       if (item.location.startsWith('1:1:')) return flashBanner(ar.mushaf.bismillahBlocked);
-      setModalTool(tool);
-      setModalSubtype(subtypeId);
-      setModal({ location: item.location, text: item.text });
-      setLastHighlightedWord({ location: item.location, text: item.text });
+      // Long-press: color the whole word directly
+      enqueue(() => planWord(rowsRef.current, item.location, tool, subtypeId));
     }, LONG_PRESS_MS);
   }
 
@@ -668,6 +854,25 @@ export function MushafView(props: Props) {
         <div className="mx-auto flex max-w-[820px] flex-wrap items-center justify-between gap-2 rounded-xl border border-sand bg-card/90 px-3 py-2 text-xs">
           {pageSegments.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (playingVerseKey) {
+                    stopAllAudio();
+                  } else if (pageSegments[0]) {
+                    void togglePlayVerse(pageSegments[0].verseKey);
+                  }
+                }}
+                className={`rounded-lg border px-2.5 py-1 font-bold transition ${
+                  playingVerseKey
+                    ? 'border-red-600 bg-red-600 text-white'
+                    : 'border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-800'
+                }`}
+              >
+                {playingVerseKey
+                  ? `⏹ ${ar.mushaf.stopRecitation}`
+                  : `▶ ${ar.mushaf.playFromBeginning}`}
+              </button>
               <span className="font-bold text-gold-dark">{ar.mushaf.playStudentVerse}:</span>
               {pageSegments.map((seg) => {
                 const isPlaying = playingVerseKey === seg.verseKey;
@@ -714,7 +919,13 @@ export function MushafView(props: Props) {
         </div>
       )}
 
-      <div className="mushaf-frame" style={familyStyle}>
+      <div
+        className="mushaf-frame"
+        style={familyStyle}
+        onClick={onFrameClick}
+        onTouchStart={onFrameTouchStart}
+        onTouchEnd={onFrameTouchEnd}
+      >
         {fontError && (
           <p role="alert" className="py-10 text-center text-sm font-bold text-danger">
             {ar.mushaf.fontError}
@@ -731,7 +942,7 @@ export function MushafView(props: Props) {
 
       <nav className="sticky bottom-2 z-20 mx-auto flex max-w-[820px] flex-wrap items-center justify-between gap-2 rounded-2xl border border-sand bg-card/95 p-2 shadow-lg backdrop-blur">
         <div className="flex items-center gap-1.5">
-          <button type="button" onClick={() => router.push(`${hrefBase}${prev}`)} disabled={page <= 1} className="btn-secondary px-2 py-1 text-xs">
+          <button type="button" onClick={() => navigateToPage(prev)} disabled={page <= 1} className="btn-secondary px-2 py-1 text-xs">
             {ar.mushaf.prev}
           </button>
           <form
@@ -739,12 +950,12 @@ export function MushafView(props: Props) {
             onSubmit={(e) => {
               e.preventDefault();
               const v = Number(new FormData(e.currentTarget).get('page'));
-              if (v >= 1 && v <= 604) router.push(`${hrefBase}${v}`);
+              if (v >= 1 && v <= 604) navigateToPage(v);
             }}
           >
             <input name="page" type="number" min={1} max={604} key={page} defaultValue={page} dir="ltr" aria-label={ar.mushaf.pageLabel} className="field-input w-16 py-1 text-center text-xs" />
           </form>
-          <button type="button" onClick={() => router.push(`${hrefBase}${next}`)} disabled={page >= 604} className="btn-secondary px-2 py-1 text-xs">
+          <button type="button" onClick={() => navigateToPage(next)} disabled={page >= 604} className="btn-secondary px-2 py-1 text-xs">
             {ar.mushaf.next}
           </button>
         </div>
@@ -782,7 +993,7 @@ export function MushafView(props: Props) {
           </button>
 
           {/* Push-to-Talk button for the teacher in a session */}
-          {editable && sessionId && (
+          {editable && sessionId && appearance.showPttButton && (
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -837,9 +1048,83 @@ export function MushafView(props: Props) {
             </div>
           )}
 
+          {/* Record button on main Mushaf page (creates & segments a recitation session from any page) */}
+          {editable && !sessionId && (
+            <QuickMushafRecorder
+              currentPage={page}
+              isGuest={isGuest}
+              contacts={contacts}
+            />
+          )}
+
+          {/* Save button in bottom toolbar when signed in and there are unsaved marks */}
+          {editable && !isGuest && unsavedCount > 0 && (
+            <button
+              type="button"
+              disabled={savingAll}
+              onClick={() => void handleSaveMarks()}
+              className="btn-primary px-3 py-1.5 text-xs"
+            >
+              {savingAll
+                ? ar.mushaf.saving
+                : `${sessionId ? ar.mushaf.saveSession : ar.mushaf.saveMarks} (${toAr(unsavedCount)})`}
+            </button>
+          )}
+
           {busy && <span className="text-xs text-ink/50">{ar.mushaf.saving}</span>}
         </div>
       </nav>
+
+      {/* Unsaved marks confirmation dialog before leaving */}
+      {leavePromptTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setLeavePromptTarget(null)}
+        >
+          <div className="card w-full max-w-md space-y-4" onClick={(e) => e.stopPropagation()}>
+            <p className="text-sm font-bold text-gold-dark">{ar.mushaf.unsavedLeavePrompt}</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={savingAll}
+                onClick={async () => {
+                  const target = leavePromptTarget;
+                  const ok = await handleSaveMarks();
+                  if (ok && target) {
+                    setLeavePromptTarget(null);
+                    router.push(target);
+                  }
+                }}
+                className="btn-primary px-4 py-2 text-xs"
+              >
+                {ar.mushaf.saveAndLeave}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = leavePromptTarget;
+                  await clearSessionMarkChanges(storageKey);
+                  setUnsavedCount(0);
+                  setLeavePromptTarget(null);
+                  if (target) router.push(target);
+                }}
+                className="btn-secondary px-4 py-2 text-xs text-danger"
+              >
+                {ar.mushaf.discardAndLeave}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLeavePromptTarget(null)}
+                className="btn-secondary px-4 py-2 text-xs"
+              >
+                {ar.mushaf.stayHere}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {advancedOpen && (
         <div
@@ -864,7 +1149,7 @@ export function MushafView(props: Props) {
             </div>
 
             <div className="flex flex-wrap gap-2">
-              {types
+              {orderedTypes
                 .filter((type) => subtypes.some((subtype) => subtype.error_type_id === type.id))
                 .map((type) => (
                   <button
@@ -947,9 +1232,9 @@ export function MushafView(props: Props) {
               {modalTool === null ? ar.mushaf.chooseKindFirst : ar.mushaf.letterHint}
             </p>
 
-            {/* kind of mistake, chosen here inside the word — not inherited from the toolbar */}
+            {/* kind of mistake, chosen here inside the word — ordered according to user appearance settings */}
             <div className="flex flex-wrap items-center justify-center gap-1.5">
-              {types.map((t) => (
+              {orderedTypes.map((t) => (
                 <button
                   key={t.id}
                   type="button"

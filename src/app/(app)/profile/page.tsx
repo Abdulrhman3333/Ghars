@@ -1,10 +1,13 @@
 import { redirect } from 'next/navigation';
 import ar from '@/messages/ar.json';
 import { createClient } from '@/lib/supabase/server';
+import type { ErrorType } from '@/lib/mushaf/load';
 import type { Profile } from '@/types';
 import { ProfileForm } from './profile-form';
 import { CopyCode } from './copy-code';
 import { AutoAcceptSection, type AutoAcceptItem } from './auto-accept';
+import { ContactsSection, type NamedContactItem } from './contacts';
+import { AppearanceSection } from './appearance';
 import { ViewersSection, type ViewerRow } from './viewers';
 import { formatArabicDate, toArabicDigits } from '@/lib/utils';
 
@@ -22,54 +25,81 @@ export default async function ProfilePage() {
     return <p className="text-danger">{ar.common.unexpected}</p>;
   }
 
-  // two plain queries (no FK-name guessing); RLS limits listeners to what the reciter may see
-  const { data: links } = await supabase
-    .from('auto_accept_list')
-    .select('listener_id')
-    .eq('reciter_id', profile.id);
-
-  const listenerIds = (links ?? []).map((l) => l.listener_id);
-  const { data: listeners } = listenerIds.length
-    ? await supabase.from('users').select('id, user_code').in('id', listenerIds)
-    : { data: [] as { id: string; user_code: string }[] };
-
-  const items: AutoAcceptItem[] = (listeners ?? []).map((l) => ({
-    id: l.id,
-    code: l.user_code,
-  }));
-
-  /* my viewer list: ones I invited (I am the owner) + invitations sent to me (I am the viewer) */
-  const [ownedRes, receivedRes] = await Promise.all([
-    supabase.from('viewer_list').select('id, viewer_id, state, created_at').eq('owner_id', profile.id).order('created_at'),
-    supabase.from('viewer_list').select('id, owner_id, state, created_at').eq('viewer_id', profile.id).order('created_at'),
+  const [linksRes, aliasesRes, ownedRes, receivedRes, errorTypesRes] = await Promise.all([
+    supabase
+      .from('auto_accept_list')
+      .select('listener_id')
+      .eq('reciter_id', profile.id),
+    supabase
+      .from('person_aliases')
+      .select('person_id, name')
+      .eq('owner_id', profile.id)
+      .order('name'),
+    supabase
+      .from('viewer_list')
+      .select('id, viewer_id, state, created_at')
+      .eq('owner_id', profile.id)
+      .order('created_at'),
+    supabase
+      .from('viewer_list')
+      .select('id, owner_id, state, created_at')
+      .eq('viewer_id', profile.id)
+      .order('created_at'),
+    supabase
+      .from('error_types')
+      .select('id, code, name_ar, color_hex')
+      .order('sort'),
   ]);
-  const counterpartIds = [
+
+  const listenerIds = (linksRes.data ?? []).map((l: { listener_id: string }) => l.listener_id);
+  const aliasRows = (aliasesRes.data ?? []) as Array<{ person_id: string; name: string }>;
+  const aliasByPersonId = new Map(aliasRows.map((a) => [a.person_id, a.name]));
+
+  const allUserIds = [
     ...new Set([
+      ...listenerIds,
+      ...aliasRows.map((a) => a.person_id),
       ...(ownedRes.data ?? []).map((r: { viewer_id: string }) => r.viewer_id),
       ...(receivedRes.data ?? []).map((r: { owner_id: string }) => r.owner_id),
     ]),
   ];
-  const { data: counterparts } = counterpartIds.length
-    ? await supabase.from('users').select('id, user_code').in('id', counterpartIds)
+
+  const { data: relatedUsers } = allUserIds.length
+    ? await supabase.from('users').select('id, user_code').in('id', allUserIds)
     : { data: [] as { id: string; user_code: string }[] };
-  const codeOfViewer = new Map((counterparts ?? []).map((u) => [u.id, u.user_code]));
+  const codeByUserId = new Map((relatedUsers ?? []).map((u) => [u.id, u.user_code]));
+
+  const contacts: NamedContactItem[] = aliasRows.map((a) => ({
+    personId: a.person_id,
+    name: a.name,
+    code: codeByUserId.get(a.person_id) ?? '',
+  }));
+
+  const items: AutoAcceptItem[] = listenerIds.map((listenerId) => ({
+    id: listenerId,
+    code: codeByUserId.get(listenerId) ?? '',
+    name: aliasByPersonId.get(listenerId),
+  }));
+
   const stateOf = (state: unknown): 'pending' | 'accepted' => (state === 'accepted' ? 'accepted' : 'pending');
 
   const managed: ViewerRow[] = (ownedRes.data ?? []).map((r: { id: string; viewer_id: string; state: unknown }) => ({
     id: r.id,
-    code: codeOfViewer.get(r.viewer_id) ?? '',
+    code: codeByUserId.get(r.viewer_id) ?? '',
     state: stateOf(r.state),
   }));
   const received: ViewerRow[] = (receivedRes.data ?? []).map((r: { id: string; owner_id: string; state: unknown }) => ({
     id: r.id,
-    code: codeOfViewer.get(r.owner_id) ?? '',
+    code: codeByUserId.get(r.owner_id) ?? '',
     state: stateOf(r.state),
   }));
+
+  const errorTypes = (errorTypesRes.data ?? []) as ErrorType[];
 
   return (
     <div className="space-y-6">
       <header className="space-y-1">
-        <h1 className="text-2xl font-bold text-gold-dark">{ar.profile.title}</h1>
+        <h1 className="text-2xl font-bold text-gold-dark">{ar.nav.settings}</h1>
         <p className="text-sm text-ink/70">{ar.profile.subtitle}</p>
       </header>
 
@@ -86,11 +116,19 @@ export default async function ProfilePage() {
       </section>
 
       <section className="card">
-        <ProfileForm profile={profile} />
+        <ContactsSection contacts={contacts} />
       </section>
 
       <section className="card">
-        <AutoAcceptSection items={items} />
+        <AutoAcceptSection items={items} contacts={contacts} />
+      </section>
+
+      <section className="card">
+        <AppearanceSection errorTypes={errorTypes} />
+      </section>
+
+      <section className="card">
+        <ProfileForm profile={profile} />
       </section>
 
       <ViewersSection managed={managed} received={received} />

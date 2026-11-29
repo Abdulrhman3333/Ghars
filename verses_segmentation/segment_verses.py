@@ -79,6 +79,75 @@ def load_pages_ayahs(page_numbers: List[int]) -> List[Dict]:
     return combined
 
 
+def find_candidate_pages_for_transcript(
+    asr_words: List[Dict],
+    hint_pages: Optional[List[int]] = None,
+    top_k: int = 5,
+) -> List[List[int]]:
+    """
+    Fast 2-stage N-gram page retrieval across all 604 Mushaf pages in quran_pages.json.
+    Returns candidate page windows (e.g. [[582, 583], [593, 594], ...]) so the user can record
+    from ANY page without needing the exact Mushaf page open beforehand.
+    """
+    if not QURAN_PAGES_FILE.exists():
+        return [hint_pages] if hint_pages else [[582]]
+
+    with open(QURAN_PAGES_FILE, "r", encoding="utf-8") as f:
+        pages = json.load(f)
+
+    recited_norm = [w["norm"] for w in asr_words if w.get("norm")]
+    basmala_words = ["بسم", "الله", "الرحمن", "الرحيم"]
+    istiadha_words = ["اعوذ", "بالله", "من", "الشيطان", "الرجيم"]
+    offset = 0
+    for prefix in (istiadha_words, basmala_words):
+        if len(recited_norm) - offset > len(prefix):
+            cand = " ".join(recited_norm[offset : offset + len(prefix)])
+            if fuzz.ratio(cand, " ".join(prefix)) >= 75:
+                offset += len(prefix)
+    active_words = recited_norm[offset:] if len(recited_norm) > offset else recited_norm
+    if not active_words:
+        return [hint_pages] if hint_pages else [[582]]
+
+    word_set = set(active_words)
+    bigrams = {f"{active_words[i]} {active_words[i + 1]}" for i in range(len(active_words) - 1)}
+    joined_active = " ".join(active_words)
+    char_3grams = {joined_active[i : i + 3] for i in range(max(0, len(joined_active) - 2))}
+
+    page_scores: List[Tuple[float, int]] = []
+    for p_num in range(1, 605):
+        ayahs = pages.get(str(p_num), [])
+        if not ayahs:
+            continue
+        p_norm = normalize_arabic(" ".join(a["text"] for a in ayahs))
+        p_words = p_norm.split()
+        if not p_words:
+            continue
+        p_word_set = set(p_words)
+        p_bigrams = {f"{p_words[i]} {p_words[i + 1]}" for i in range(len(p_words) - 1)}
+
+        w_hits = len(word_set & p_word_set) / max(1, len(word_set))
+        b_hits = (len(bigrams & p_bigrams) / max(1, len(bigrams))) if bigrams else 0.0
+        c_hits = (
+            sum(1 for g in char_3grams if g in p_norm) / max(1, len(char_3grams))
+            if char_3grams
+            else 0.0
+        )
+        # Small tie-breaker bonus if this page was in hint_pages
+        hint_bonus = 0.03 if (hint_pages and p_num in hint_pages) else 0.0
+        score = w_hits * 0.45 + b_hits * 0.35 + c_hits * 0.20 + hint_bonus
+        page_scores.append((score, p_num))
+
+    page_scores.sort(key=lambda x: x[0], reverse=True)
+    windows: List[List[int]] = []
+    if hint_pages:
+        windows.append(hint_pages)
+    for _, p_num in page_scores[:top_k]:
+        win = [p_num, p_num + 1] if p_num < 604 else [p_num]
+        if win not in windows:
+            windows.append(win)
+    return windows if windows else [[582]]
+
+
 def record_microphone(output_path: Path, sample_rate: int = 16000) -> Path:
     """Record audio from the microphone until the user presses Enter."""
     import queue
@@ -361,6 +430,7 @@ def match_recited_verses_on_page(
         ayah_entries.append(
             {
                 "page_index": idx,
+                "page_number": ayah.get("page_number"),
                 "surah_number": ayah["surah_number"],
                 "surah_name": ayah["surah_name"],
                 "surah_name_ar": ayah["surah_name_ar"],
@@ -799,20 +869,46 @@ def main():
         print("No words were detected in the audio. Please try recording again.", file=sys.stderr)
         sys.exit(1)
 
-    # 4. Match against verses on the specified Mushaf page & segment
-    segmented_verses = match_recited_verses_on_page(asr_words, page_ayahs)
+    # 4. Match against verses (across hint pages AND top global Quran pages via 2-stage N-gram index)
+    candidate_windows = find_candidate_pages_for_transcript(
+        asr_words,
+        hint_pages=page_numbers,
+        top_k=5,
+    )
+    best_segmented: List[Dict] = []
+    best_avg_score = -1.0
+    for win in candidate_windows:
+        try:
+            cand_ayahs = load_pages_ayahs(win)
+        except Exception:
+            continue
+        seg = match_recited_verses_on_page(asr_words, cand_ayahs)
+        if not seg:
+            continue
+        avg_score = sum(v.get("match_score", 0.0) for v in seg) / len(seg)
+        if avg_score > best_avg_score:
+            best_avg_score = avg_score
+            best_segmented = seg
+
+    segmented_verses = best_segmented if best_segmented else match_recited_verses_on_page(asr_words, page_ayahs)
+    detected_start_page = (
+        segmented_verses[0].get("page_number")
+        if segmented_verses and segmented_verses[0].get("page_number")
+        else page_number
+    )
     export_verse_audio_files(
         audio=audio,
         sr=sr,
         segmented_verses=segmented_verses,
         output_dir=output_dir,
-        page_number=page_number,
+        page_number=detected_start_page,
         write_files=not args.json,
     )
 
     if args.json:
         payload = {
-            "page": page_number,
+            "page": detected_start_page,
+            "detectedStartPage": detected_start_page,
             "transcript": transcript,
             "segments": [
                 {
@@ -820,6 +916,7 @@ def main():
                     "surahNumber": v["surah_number"],
                     "surahNameAr": v.get("surah_name_ar", ""),
                     "ayahNumber": v["ayah_number"],
+                    "pageNumber": v.get("page_number") or detected_start_page,
                     "startMs": max(0, int(round(v["clip_start"] * 1000))),
                     "endMs": max(1, int(round(v["clip_end"] * 1000))),
                     "text": v["text"],

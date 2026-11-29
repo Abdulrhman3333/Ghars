@@ -1,0 +1,1559 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>مبادرة غَرْس — العرض التقديمي التفاعلي | جائزة غيث - مؤثرون</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Tajawal:wght@400;500;700;800;900&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Tajawal', 'system-ui', 'sans-serif'],
+            quran: ['Amiri', 'serif'],
+          },
+          colors: {
+            maknoon: {
+              dark: '#06372c',
+              DEFAULT: '#0d5243',
+              light: '#167560',
+              soft: '#e6f2ef',
+            },
+            gold: {
+              light: '#f5e6c4',
+              DEFAULT: '#d4af37',
+              dark: '#9b7819',
+            },
+            parchment: {
+              DEFAULT: '#f8f4ea',
+              card: '#fffdf8',
+              sand: '#e4d6b5',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'Tajawal', sans-serif;
+      background-color: #062820;
+      color: #1c1917;
+      overflow: hidden;
+      user-select: none;
+    }
+    .quran-text {
+      font-family: 'Amiri', serif;
+      line-height: 2.2;
+    }
+    .islamic-pattern {
+      background-image: radial-gradient(#d4af37 0.75px, transparent 0.75px), radial-gradient(#d4af37 0.75px, transparent 0.75px);
+      background-size: 32px 32px;
+      background-position: 0 0, 16px 16px;
+    }
+    .slide {
+      display: none;
+      opacity: 0;
+      transform: translateY(12px) scale(0.99);
+      transition: opacity 0.45s cubic-bezier(0.16, 1, 0.3, 1), transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .slide.active {
+      display: flex;
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    /* Custom Scrollbar inside slide content */
+    .slide-scroll::-webkit-scrollbar {
+      width: 6px;
+    }
+    .slide-scroll::-webkit-scrollbar-track {
+      background: rgba(212, 175, 55, 0.08);
+      border-radius: 8px;
+    }
+    .slide-scroll::-webkit-scrollbar-thumb {
+      background: rgba(212, 175, 55, 0.45);
+      border-radius: 8px;
+    }
+    @keyframes pulseGold {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(212, 175, 55, 0.45); }
+      50% { box-shadow: 0 0 0 12px rgba(212, 175, 55, 0); }
+    }
+    .pulse-gold {
+      animation: pulseGold 2.2s infinite;
+    }
+    @keyframes waveBar {
+      0%, 100% { transform: scaleY(0.35); }
+      50% { transform: scaleY(1); }
+    }
+    .wave-bar {
+      animation: waveBar 0.9s ease-in-out infinite;
+    }
+    .tree-node-enter {
+      animation: nodePop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+    }
+    @keyframes nodePop {
+      from { opacity: 0; transform: scale(0.5); }
+      to { opacity: 1; transform: scale(1); }
+    }
+  </style>
+</head>
+<body class="h-screen w-screen flex flex-col justify-between relative overflow-hidden">
+
+  <!-- Background decorative aura -->
+  <div class="pointer-events-none fixed inset-0 islamic-pattern opacity-10"></div>
+  <div class="pointer-events-none fixed -top-32 -right-32 w-96 h-96 rounded-full bg-emerald-600/20 blur-3xl"></div>
+  <div class="pointer-events-none fixed -bottom-32 -left-32 w-96 h-96 rounded-full bg-amber-500/15 blur-3xl"></div>
+
+  <!-- Top Header Bar -->
+  <header class="relative z-20 flex items-center justify-between px-6 py-3.5 bg-maknoon-dark/90 backdrop-blur-md border-b border-gold/25 text-white">
+    <div class="flex items-center gap-4">
+      <div class="flex items-center gap-2.5 bg-white/10 border border-gold/40 rounded-xl px-3.5 py-1.5">
+        <span class="text-xl">🌱</span>
+        <div>
+          <div class="font-black text-gold text-base leading-none">مبادرة غَرْس</div>
+          <div class="text-[11px] text-emerald-200 mt-0.5">تصحيح التلاوة ومضاعفة الأثر</div>
+        </div>
+      </div>
+      <div class="hidden md:flex items-center gap-2 text-xs text-emerald-100/90 bg-emerald-950/70 border border-emerald-700/50 px-3 py-1.5 rounded-lg">
+        <span class="w-2 h-2 rounded-full bg-gold animate-ping"></span>
+        <span>جمعية مكنون • مركز تفعيل الخاتمين «مؤثرون» • جائزة غيث</span>
+      </div>
+    </div>
+
+    <!-- Quick Slide Navigation Pills -->
+    <nav id="topNavPills" class="hidden xl:flex items-center gap-1.5 bg-emerald-950/80 p-1.5 rounded-xl border border-emerald-800/70">
+      <!-- Populated by JS -->
+    </nav>
+
+    <div class="flex items-center gap-3">
+      <button onclick="openEditStatsModal()" title="تعديل الأرقام والإحصائيات مباشرة أثناء العرض" class="flex items-center gap-1.5 text-xs font-bold bg-white/10 hover:bg-white/20 text-gold-light border border-gold/30 px-3 py-1.5 rounded-lg transition">
+        <span>⚙️</span>
+        <span class="hidden sm:inline">تخصيص الأرقام</span>
+      </button>
+      <button onclick="toggleFullScreen()" title="ملء الشاشة (F)" class="flex items-center gap-1.5 text-xs font-bold bg-gold hover:bg-gold-dark text-maknoon-dark px-3 py-1.5 rounded-lg transition">
+        <span>⛶</span>
+        <span class="hidden sm:inline">ملء الشاشة</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Slides Container -->
+  <main class="relative z-10 flex-1 flex items-center justify-center p-4 sm:p-6 lg:p-8 overflow-hidden">
+
+    <!-- =========================================================
+         SLIDE 1: HERO & INTRODUCTION
+         ========================================================= -->
+    <section class="slide active w-full max-w-6xl h-full flex-col justify-center" data-title="البداية">
+      <div class="relative w-full h-full rounded-3xl bg-gradient-to-br from-maknoon-dark via-maknoon to-emerald-950 border-2 border-gold/40 shadow-2xl p-6 sm:p-10 lg:p-12 flex flex-col justify-between overflow-y-auto slide-scroll text-white">
+        
+        <!-- Top Badges -->
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-3.5 py-1.5 rounded-full text-xs font-bold bg-gold/20 border border-gold text-gold-light">
+              🏆 مسابقة «مؤثرون» — جائزة غيث
+            </span>
+            <span class="px-3.5 py-1.5 rounded-full text-xs font-bold bg-white/10 border border-white/20 text-emerald-100">
+              🕌 جمعية تحفيظ القرآن بالرياض (مكنون)
+            </span>
+          </div>
+          <div class="quran-text text-gold-light text-lg sm:text-xl bg-black/20 px-4 py-1 rounded-full border border-gold/30">
+            «خَيْرُكُمْ مَنْ تَعَلَّمَ الْقُرْآنَ وَعَلَّمَهُ»
+          </div>
+        </div>
+
+        <!-- Center Hero -->
+        <div class="my-auto py-6 grid lg:grid-cols-12 gap-8 items-center">
+          <div class="lg:col-span-7 space-y-5 text-right">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-emerald-800/60 border border-emerald-500/40 text-emerald-200 text-sm">
+              <span>🌱</span>
+              <span>كل آية تتقنها.. غصنٌ جديد في شجرة الخير</span>
+            </div>
+            <h1 class="text-5xl sm:text-7xl font-black tracking-tight text-white leading-tight">
+              مبادرة <span class="text-transparent bg-clip-text bg-gradient-to-l from-gold via-amber-300 to-gold-light">غَرْس</span>
+            </h1>
+            <p class="text-lg sm:text-2xl text-emerald-100 font-medium leading-relaxed">
+              منصة قرآنية تقنية لتحويل <span class="text-gold font-bold">الطالب المتقن إلى معلم</span>، ومضاعفة أثر تصحيح التلاوة <span class="underline decoration-gold/60">بشكل أُسِّي وشجري غير متزامن</span> مدعوم بالذكاء الاصطناعي.
+            </p>
+
+            <!-- Presenter Info Cards -->
+            <div class="grid sm:grid-cols-3 gap-3 pt-3">
+              <div class="bg-white/10 backdrop-blur-sm border border-gold/30 rounded-2xl p-3.5">
+                <div class="text-xs text-emerald-200">اسم المبادر</div>
+                <div class="font-extrabold text-base sm:text-lg text-white mt-0.5">عبدالرحمن محمد باغشير</div>
+                <div class="text-[11px] text-gold-light mt-0.5">خاتم لكتاب الله • علوم حاسب وذكاء اصطناعي</div>
+              </div>
+              <div class="bg-white/10 backdrop-blur-sm border border-gold/30 rounded-2xl p-3.5">
+                <div class="text-xs text-emerald-200">المجمع القرآني</div>
+                <div class="font-extrabold text-base sm:text-lg text-white mt-0.5">جامع الحمودي — جدة</div>
+                <div class="text-[11px] text-gold-light mt-0.5">الهدف الرئيس: تصحيح تلاوة القرآن</div>
+              </div>
+              <div class="bg-white/10 backdrop-blur-sm border border-gold/30 rounded-2xl p-3.5">
+                <div class="text-xs text-emerald-200">طبيعة المبادرة</div>
+                <div class="font-extrabold text-base sm:text-lg text-gold mt-0.5">صدقة جارية تطوعية 100%</div>
+                <div class="text-[11px] text-emerald-100 mt-0.5">بناء تقني ذاتي بالكامل لخفض التكاليف</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Visual Card: Core Philosophy -->
+          <div class="lg:col-span-5">
+            <div class="bg-parchment text-ink rounded-3xl p-6 border-2 border-gold shadow-2xl space-y-4 relative overflow-hidden">
+              <div class="flex items-center justify-between border-b border-parchment-sand pb-3">
+                <div class="flex items-center gap-2">
+                  <span class="w-8 h-8 rounded-lg bg-maknoon text-gold flex items-center justify-center font-bold">غ</span>
+                  <div>
+                    <h3 class="font-extrabold text-maknoon-dark text-base">جوهر الفكرة في ٣ نقاط</h3>
+                    <p class="text-xs text-stone-500">كيف يؤثر الخاتم في وطنه بالقرآن؟</p>
+                  </div>
+                </div>
+                <span class="text-xs font-bold bg-amber-100 text-amber-900 px-2.5 py-1 rounded-full">شهادة غرس</span>
+              </div>
+
+              <div class="space-y-3 text-sm">
+                <div class="flex items-start gap-3 bg-white p-3 rounded-xl border border-parchment-sand">
+                  <span class="w-7 h-7 rounded-full bg-emerald-100 text-emerald-800 font-black flex items-center justify-center shrink-0">1</span>
+                  <div>
+                    <div class="font-bold text-maknoon-dark">إتقان التلاوة بدون تعقيد</div>
+                    <p class="text-xs text-stone-600 mt-0.5">تقويم اللسان في الفاتحة وجزء عمّ بالتدرج، وتأشير الأخطاء بالكلمة والحرف في مصحف إلكتروني تفاعلي.</p>
+                  </div>
+                </div>
+
+                <div class="flex items-start gap-3 bg-white p-3 rounded-xl border border-parchment-sand">
+                  <span class="w-7 h-7 rounded-full bg-amber-100 text-amber-800 font-black flex items-center justify-center shrink-0">2</span>
+                  <div>
+                    <div class="font-bold text-maknoon-dark">تعلُّم غير متزامن + تقسيم صوتي بالذكاء الاصطناعي</div>
+                    <p class="text-xs text-stone-600 mt-0.5">لا يشترط حضور المعلم والطالب في نفس الوقت؛ الطالب يسجل والـ AI يقسّم التلاوة آيةً بآية.</p>
+                  </div>
+                </div>
+
+                <div class="flex items-start gap-3 bg-white p-3 rounded-xl border border-parchment-sand">
+                  <span class="w-7 h-7 rounded-full bg-purple-100 text-purple-800 font-black flex items-center justify-center shrink-0">3</span>
+                  <div>
+                    <div class="font-bold text-maknoon-dark">المتقن يتحول إلى معلّم (النمو الشجري)</div>
+                    <p class="text-xs text-stone-600 mt-0.5">من يجتاز الجزء يصبح معلماً لغيره تحت إشراف واعتماد، فتتضاعف الأعداد: ٢ ← ٤ ← ٨ ← ١٦ ← ٣٢...</p>
+                  </div>
+                </div>
+              </div>
+
+              <div class="pt-1 flex items-center justify-between text-xs text-stone-500">
+                <span>اضغط السهم الأيسر (←) للانتقال للشريحة التالية</span>
+                <button onclick="nextSlide()" class="px-3.5 py-1.5 rounded-xl bg-maknoon text-white font-bold hover:bg-maknoon-light transition">
+                  ابدأ العرض ←
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Quick Stats Preview -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-4 border-t border-white/15 text-center">
+          <div>
+            <div class="text-xs text-emerald-200">الطلاب المصحح لهم فعلياً</div>
+            <div class="text-xl sm:text-2xl font-black text-gold"><span class="stat-real-students">4</span>+ طلاب (تحسن ملموس)</div>
+          </div>
+          <div>
+            <div class="text-xs text-emerald-200">توفير وقت المعلم والطالب</div>
+            <div class="text-xl sm:text-2xl font-black text-white">~70% (غير متزامن)</div>
+          </div>
+          <div>
+            <div class="text-xs text-emerald-200">الهدف السنوي بالنمو الأُسّي</div>
+            <div class="text-xl sm:text-2xl font-black text-gold">+10,000 مستفيد</div>
+          </div>
+          <div>
+            <div class="text-xs text-emerald-200">التكلفة التشغيلية للمنصة</div>
+            <div class="text-xl sm:text-2xl font-black text-emerald-300">عمل تطوعي • صدقة جارية</div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- =========================================================
+         SLIDE 2: FIELD IMPACT & STATISTICS DASHBOARD
+         ========================================================= -->
+    <section class="slide w-full max-w-6xl h-full flex-col justify-center" data-title="الإحصائيات والأثر">
+      <div class="w-full h-full rounded-3xl bg-parchment border-2 border-gold shadow-2xl p-6 sm:p-8 flex flex-col justify-between overflow-y-auto slide-scroll">
+        
+        <!-- Header -->
+        <div class="flex flex-wrap items-center justify-between gap-4 border-b border-parchment-sand pb-4">
+          <div>
+            <span class="text-xs font-bold text-maknoon bg-maknoon-soft px-3 py-1 rounded-full border border-maknoon/20">
+              📊 لوحة الأثر الميداني والإحصائيات
+            </span>
+            <h2 class="text-2xl sm:text-4xl font-black text-maknoon-dark mt-1.5">
+              إحصائيات التجربة الفعلية ومؤشرات الإنجاز
+            </h2>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="openEditStatsModal()" class="text-xs font-bold bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 px-3 py-2 rounded-xl transition">
+              ✏️ تعديل الأرقام الحية
+            </button>
+          </div>
+        </div>
+
+        <!-- Top 4 Big KPIs -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 my-4">
+          <!-- KPI 1 -->
+          <div class="bg-white rounded-2xl p-4 sm:p-5 border-2 border-emerald-600/30 shadow-sm relative overflow-hidden">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-stone-500">طلاب تم تصحيح تلاوتهم</span>
+              <span class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center text-lg">👨‍🎓</span>
+            </div>
+            <div class="mt-2 flex items-baseline gap-2">
+              <span id="kpiStudents" class="text-3xl sm:text-4xl font-black text-maknoon-dark">4</span>
+              <span class="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">عبر المنصة + خارجها</span>
+            </div>
+            <p class="text-xs text-stone-600 mt-2">
+              لاحظوا تحسناً كبيراً جداً في تلاوتهم + <strong class="text-maknoon-dark">18 حساباً</strong> مجهزاً في المنصة للمحاكاة.
+            </p>
+          </div>
+
+          <!-- KPI 2 -->
+          <div class="bg-white rounded-2xl p-4 sm:p-5 border-2 border-gold/50 shadow-sm relative overflow-hidden">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-stone-500">عدد الآيات المصححة</span>
+              <span class="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center text-lg">📖</span>
+            </div>
+            <div class="mt-2 flex items-baseline gap-2">
+              <span id="kpiVerses" class="text-3xl sm:text-4xl font-black text-amber-700">+1,140</span>
+              <span class="text-xs font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-full">آية مصححة ومراجَعة</span>
+            </div>
+            <p class="text-xs text-stone-600 mt-2">
+              تشمل سورة الفاتحة وسور جزء عمّ (٥٦٤ آية للجزء) مع تكرار التسميع والتقويم.
+            </p>
+          </div>
+
+          <!-- KPI 3 -->
+          <div class="bg-white rounded-2xl p-4 sm:p-5 border-2 border-sky-600/30 shadow-sm relative overflow-hidden">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-stone-500">إجمالي وقت التصحيح والتدريب</span>
+              <span class="w-9 h-9 rounded-xl bg-sky-100 text-sky-800 flex items-center justify-center text-lg">⏱️</span>
+            </div>
+            <div class="mt-2 flex items-baseline gap-2">
+              <span id="kpiHours" class="text-3xl sm:text-4xl font-black text-sky-900">~28</span>
+              <span class="text-xs font-bold text-sky-800 bg-sky-50 px-2 py-0.5 rounded-full">ساعة تصحيح (≈ 1,680 دقيقة)</span>
+            </div>
+            <p class="text-xs text-stone-600 mt-2">
+              بنظام الجلسات المركزة (١٠–١٥ دقيقة للجلسة) والمتابعة غير المتزامنة دون هدر للوقت.
+            </p>
+          </div>
+
+          <!-- KPI 4 -->
+          <div class="bg-white rounded-2xl p-4 sm:p-5 border-2 border-purple-600/30 shadow-sm relative overflow-hidden">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-stone-500">الأخطاء المرصودة والموثقة</span>
+              <span class="w-9 h-9 rounded-xl bg-purple-100 text-purple-800 flex items-center justify-center text-lg">🎯</span>
+            </div>
+            <div class="mt-2 flex items-baseline gap-2">
+              <span id="kpiErrors" class="text-3xl sm:text-4xl font-black text-purple-900">+95</span>
+              <span class="text-xs font-bold text-purple-800 bg-purple-50 px-2 py-0.5 rounded-full">موضع خطأ مصنّف</span>
+            </div>
+            <p class="text-xs text-stone-600 mt-2">
+              مصنفة بدقة (تجويدي، حركي، مخرجي) مع بناء قاعدة بيانات لأشهر ٣٠ خطأ شائع في جزء عمّ.
+            </p>
+          </div>
+        </div>
+
+        <!-- Middle Section: Comparison & Charter Metrics -->
+        <div class="grid lg:grid-cols-12 gap-4">
+          
+          <!-- Time & Efficiency Comparison -->
+          <div class="lg:col-span-7 bg-white rounded-2xl p-5 border border-parchment-sand shadow-sm flex flex-col justify-between">
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="font-extrabold text-maknoon-dark text-base sm:text-lg flex items-center gap-2">
+                <span>⚡</span>
+                <span>مقارنة الكفاءة الزمنية: الطريقة التقليدية مقابل منصة «غَرس»</span>
+              </h3>
+              <span class="text-xs font-bold text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-lg">توفير +70% من وقت المعلم</span>
+            </div>
+
+            <div class="space-y-3.5 text-xs sm:text-sm">
+              <div>
+                <div class="flex justify-between font-bold text-stone-700 mb-1">
+                  <span>1. الحلقة الحضورية التقليدية (اشتراط تزامن الوقت والمكان + انتظار الدور)</span>
+                  <span class="text-red-700">~45 دقيقة للطالب</span>
+                </div>
+                <div class="w-full h-3 bg-stone-100 rounded-full overflow-hidden">
+                  <div class="h-full bg-red-400 rounded-full" style="width: 100%"></div>
+                </div>
+              </div>
+
+              <div>
+                <div class="flex justify-between font-bold text-stone-700 mb-1">
+                  <span>2. التصحيح عبر الـ WhatsApp (صعوبة البحث في التسجيل والمقارنة بين القديم والجديد)</span>
+                  <span class="text-amber-700">~25 دقيقة للطالب</span>
+                </div>
+                <div class="w-full h-3 bg-stone-100 rounded-full overflow-hidden">
+                  <div class="h-full bg-amber-500 rounded-full" style="width: 55%"></div>
+                </div>
+              </div>
+
+              <div>
+                <div class="flex justify-between font-bold text-maknoon-dark mb-1">
+                  <span>3. منصة «غَرس» بالذكاء الاصطناعي (تقسيم آلي للآيات + نقرة واحدة على الكلمة)</span>
+                  <span class="text-emerald-700 font-black">5 - 8 دقائق فقط!</span>
+                </div>
+                <div class="w-full h-3 bg-stone-100 rounded-full overflow-hidden">
+                  <div class="h-full bg-emerald-600 rounded-full" style="width: 18%"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="mt-4 p-3 rounded-xl bg-parchment border border-gold/40 flex items-center justify-between text-xs">
+              <span class="font-bold text-maknoon-dark">💡 النتيجة:</span>
+              <span class="text-stone-700">المعلم يستطيع تصحيح تلاوة <strong>٥ طلاب</strong> في أقل من نصف ساعة في وقت فراغه!</span>
+            </div>
+          </div>
+
+          <!-- Charter Targets (From PDF) -->
+          <div class="lg:col-span-5 bg-maknoon-dark text-white rounded-2xl p-5 border border-gold/40 shadow-sm flex flex-col justify-between">
+            <div>
+              <div class="flex items-center justify-between border-b border-white/15 pb-2.5 mb-3">
+                <h3 class="font-extrabold text-gold text-base sm:text-lg">🎯 مؤشرات قياس النجاح (ميثاق المبادرة)</h3>
+                <span class="text-[11px] bg-white/10 px-2.5 py-0.5 rounded-full text-emerald-200">بوابة القرار</span>
+              </div>
+              <ul class="space-y-2.5 text-xs sm:text-sm">
+                <li class="flex items-center justify-between bg-white/5 px-3 py-2 rounded-xl border border-white/10">
+                  <span>متوسط تحسن التلاوة (التسجيل القبلي والبعدي)</span>
+                  <span class="font-black text-gold">+20 نقطة فأكثر</span>
+                </li>
+                <li class="flex items-center justify-between bg-white/5 px-3 py-2 rounded-xl border border-white/10">
+                  <span>نسبة الاجتياز في الدفعة التأسيسية (٢١ من ٣٠)</span>
+                  <span class="font-black text-emerald-300">≥ 70% (بدرجة 90%)</span>
+                </li>
+                <li class="flex items-center justify-between bg-white/5 px-3 py-2 rounded-xl border border-white/10">
+                  <span>نسبة اتفاق المصحِّحَين في الاختبار النهائي</span>
+                  <span class="font-black text-gold">≥ 85%</span>
+                </li>
+                <li class="flex items-center justify-between bg-white/5 px-3 py-2 rounded-xl border border-white/10">
+                  <span>سقف طلاب المعلم الواحد لضمان الجودة</span>
+                  <span class="font-black text-white">5 طلاب كحد أقصى</span>
+                </li>
+              </ul>
+            </div>
+            <div class="mt-3 text-[11px] text-emerald-200/90 text-center bg-black/20 py-1.5 rounded-lg">
+              لا يبدأ التوسع للجيل التالي إلا بعد تحقيق معايير بوابة القرار
+            </div>
+          </div>
+
+        </div>
+
+      </div>
+    </section>
+
+    <!-- =========================================================
+         SLIDE 3: 3-STAGE EVOLUTION JOURNEY
+         ========================================================= -->
+    <section class="slide w-full max-w-6xl h-full flex-col justify-center" data-title="رحلة التطوير (٣ مراحل)">
+      <div class="w-full h-full rounded-3xl bg-parchment border-2 border-gold shadow-2xl p-6 sm:p-8 flex flex-col justify-between overflow-y-auto slide-scroll">
+        
+        <div>
+          <span class="text-xs font-bold text-amber-900 bg-amber-100 px-3 py-1 rounded-full border border-amber-300">
+            🔄 من التجربة الميدانية إلى الابتكار التقني
+          </span>
+          <h2 class="text-2xl sm:text-4xl font-black text-maknoon-dark mt-1.5">
+            كيف تطورت «غَرس»؟ (رحلة المراحل الثلاث بناءً على واقع الطلاب)
+          </h2>
+          <p class="text-xs sm:text-sm text-stone-600 mt-1">
+            انطلقت المبادرة من تطبيق فعلي مع الطلاب، وكل تحدٍّ واجهناه في الميدان قادنا إلى ابتكار المرحلة التي تليه:
+          </p>
+        </div>
+
+        <!-- 3 Stages Interactive Cards -->
+        <div class="grid lg:grid-cols-3 gap-5 my-4">
+          
+          <!-- Stage 1 -->
+          <div class="bg-white rounded-2xl p-5 border-2 border-stone-200 shadow-sm flex flex-col justify-between relative">
+            <div>
+              <div class="flex items-center justify-between mb-3">
+                <span class="px-3 py-1 rounded-full text-xs font-black bg-stone-100 text-stone-800">المرحلة الأولى ١</span>
+                <span class="text-xs font-bold text-emerald-700">✓ تم تطبيقها فعلياً</span>
+              </div>
+              <h3 class="text-lg font-black text-maknoon-dark">التصحيح المباشر + مصحف تأشير الأخطاء</h3>
+              <p class="text-xs text-stone-600 mt-2 leading-relaxed">
+                تصحيح تلاوة <strong>حوالي ٤ طلاب</strong> عبر الموقع وخارجه، حيث يقرأ الطالب ويقوم المعلم بتحديد الأخطاء مباشرة على الكلمات والحروف في المصحف الإلكتروني.
+              </p>
+
+              <div class="mt-4 space-y-2 text-xs">
+                <div class="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950">
+                  <strong>✨ الأثر المتحقق:</strong> لاحظ الطلاب تحسناً كبيراً جداً في تلاوتهم بفضل رؤية مواضع الخطأ بصرياً في المصحف وتكرارها.
+                </div>
+                <div class="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-950">
+                  <strong>⚠️ التحدي:</strong> اشتراط تزامن وقت المعلم والطالب في نفس اللحظة كان يحدّ من مرونة التوسع.
+                </div>
+              </div>
+            </div>
+            <div class="mt-4 pt-3 border-t border-stone-100 text-[11px] text-stone-500 flex justify-between">
+              <span>الأداة: المصحف التفاعلي + اتصال صوتي</span>
+              <span>النتيجة: إثبات الفاعلية</span>
+            </div>
+          </div>
+
+          <!-- Stage 2 -->
+          <div class="bg-white rounded-2xl p-5 border-2 border-amber-400 shadow-md flex flex-col justify-between relative">
+            <div>
+              <div class="flex items-center justify-between mb-3">
+                <span class="px-3 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-900">المرحلة الثانية ٢</span>
+                <span class="text-xs font-bold text-emerald-700">✓ تم تطبيقها فعلياً</span>
+              </div>
+              <h3 class="text-lg font-black text-maknoon-dark">التصحيح غير المتزامن عبر الـ WhatsApp</h3>
+              <p class="text-xs text-stone-600 mt-2 leading-relaxed">
+                يسجل الطلاب تلاواتهم صوتياً عبر <strong>الواتساب</strong> في أي وقت يناسبهم، وأقوم بالتصحيح لهم وإرسال الملاحظات <strong>نصياً وصوتياً</strong> ليسمعوا النطق الصحيح.
+              </p>
+
+              <div class="mt-4 space-y-2 text-xs">
+                <div class="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950">
+                  <strong>✨ الميزة:</strong> حل مشكلة اختلاف الأوقات؛ لا يشترط حضور المعلم والطالب في وقت واحد.
+                </div>
+                <div class="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-950">
+                  <strong>⚠️ المشكلة الجوهرية في الواتساب:</strong>
+                  لكي يميز الطالب بين قراءته القديمة الخاطئة وقراءته الجديدة وتلاوة المعلم، كان يضطر للبحث وسط التسجيلات الطويلة وسماع المقطع كاملاً لمعرفة كيف نطق الكلمة خطأً وكيف نطقها المعلم!
+                </div>
+              </div>
+            </div>
+            <div class="mt-4 pt-3 border-t border-stone-100 text-[11px] text-amber-800 font-bold flex justify-between">
+              <span>قادت هذه المشكلة لإعادة تصميم المنصة بالكامل ↓</span>
+            </div>
+          </div>
+
+          <!-- Stage 3 -->
+          <div class="bg-gradient-to-b from-maknoon-dark to-maknoon text-white rounded-2xl p-5 border-2 border-gold shadow-xl flex flex-col justify-between relative">
+            <div>
+              <div class="flex items-center justify-between mb-3">
+                <span class="px-3 py-1 rounded-full text-xs font-black bg-gold text-maknoon-dark">المرحلة الثالثة ٣ (الحالية)</span>
+                <span class="text-xs font-bold text-gold-light animate-pulse">🤖 جاهزة في المنصة</span>
+              </div>
+              <h3 class="text-lg font-black text-gold">التقسيم الصوتي بالذكاء الاصطناعي داخل المصحف</h3>
+              <p class="text-xs text-emerald-100 mt-2 leading-relaxed">
+                أعدت تصميم المنصة بحيث يسجل الطالب صوته داخلها، وتلقائياً بالذكاء الاصطناعي <strong class="text-white">(Quran ASR + Forced Alignment)</strong> يتم تقسيم صوته على الآيات بدقة!
+              </p>
+
+              <div class="mt-4 space-y-2 text-xs">
+                <div class="p-2.5 rounded-xl bg-white/10 border border-gold/40 text-white">
+                  <strong>🎯 الحل الجذري لمشكلة الواتساب:</strong>
+                  بضغطة زر على أي آية أو كلمة في المصحف، يستمع الطالب أو المعلم فوراً إلى:
+                  <ul class="mt-1.5 space-y-1 text-gold-light font-bold">
+                    <li>1️⃣ صوت الطالب في هذه الآية تحديداً (قراءته).</li>
+                    <li>2️⃣ تسجيل المعلم الصوتي لتصحيح هذه الكلمة.</li>
+                    <li>3️⃣ تلاوة الشيخ المتقن للآية للمحاكاة.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+            <div class="mt-4 pt-3 border-t border-white/15 text-[11px] text-gold-light flex justify-between items-center">
+              <span>تجربة موحدة: بصرياً + صوتياً + ذكاء اصطناعي</span>
+              <button onclick="goToSlide(3)" class="bg-gold text-maknoon-dark font-black px-2.5 py-1 rounded-lg hover:bg-gold-light transition">
+                جرّب المحاكاة ←
+              </button>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- Bottom Summary Banner -->
+        <div class="bg-white rounded-2xl p-3.5 border border-parchment-sand flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
+          <div class="flex items-center gap-2 font-bold text-maknoon-dark">
+            <span class="text-lg">💡</span>
+            <span>خلاصة النقلة التقنية:</span>
+          </div>
+          <div class="text-stone-700">
+            انتقلنا من <strong>«تشتت الملاحظات الصوتية في الواتساب»</strong> إلى <strong>«مصحف ذكي يربط كل آية وكل كلمة بصوت الطالب وصوت المعلم وصوت الشيخ»</strong>.
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- =========================================================
+         SLIDE 4: INTERACTIVE AI MUSHAF DEMO (TRY IT LIVE!)
+         ========================================================= -->
+    <section class="slide w-full max-w-6xl h-full flex-col justify-center" data-title="محاكاة المصحف الذكي">
+      <div class="w-full h-full rounded-3xl bg-parchment border-2 border-gold shadow-2xl p-5 sm:p-7 flex flex-col justify-between overflow-y-auto slide-scroll">
+        
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-parchment-sand pb-3">
+          <div>
+            <span class="text-xs font-bold text-emerald-900 bg-emerald-100 px-3 py-1 rounded-full border border-emerald-300">
+              🎧 محاكاة تفاعلية حية — اضغط على الآيات والكلمات الملونة
+            </span>
+            <h2 class="text-xl sm:text-3xl font-black text-maknoon-dark mt-1">
+              كيف يعمل تقسيم الصوت بالذكاء الاصطناعي وتصحيح الكلمة؟
+            </h2>
+          </div>
+          <div class="text-xs bg-white px-3 py-1.5 rounded-xl border border-gold font-bold text-maknoon-dark">
+            نموذج: سورة الفجر / الشمس — صفحة ٥٩٥
+          </div>
+        </div>
+
+        <!-- Interactive Demo Grid -->
+        <div class="grid lg:grid-cols-12 gap-5 my-3 items-stretch">
+          
+          <!-- Left: Simulated Interactive Mushaf Page -->
+          <div class="lg:col-span-7 bg-parchment-card rounded-2xl border-2 border-gold p-5 shadow-inner flex flex-col justify-between">
+            <div class="flex items-center justify-between text-xs text-stone-500 border-b border-parchment-sand pb-2 mb-3">
+              <span class="font-bold text-maknoon-dark">📖 مصحف غَرس التفاعلي (انقر على الكلمة الملونة أو الآية)</span>
+              <span>الجزء ٣٠ • سورة الشمس</span>
+            </div>
+
+            <!-- Verses Container -->
+            <div class="quran-text text-2xl sm:text-3xl text-right leading-loose space-y-3 py-2 select-none">
+              
+              <!-- Verse 7 -->
+              <div onclick="selectDemoVerse(1)" id="demoVerse1" class="p-2.5 rounded-xl border border-transparent hover:border-gold/60 hover:bg-amber-50/60 cursor-pointer transition">
+                <span>وَنَفْسٍ وَمَا </span>
+                <span onclick="event.stopPropagation(); selectDemoWord('سَوَّاهَا', 'مد طبيعي / تفخيم غير دقيق للسين', '1.4s - 2.9s', '091007', 1)" class="px-2 py-0.5 rounded-lg bg-red-100 text-red-800 border-b-2 border-red-600 font-bold hover:scale-105 inline-block transition pulse-gold">
+                  سَوَّاهَا
+                </span>
+                <span class="text-gold-dark text-xl mx-1">﴿٧﴾</span>
+              </div>
+
+              <!-- Verse 8 -->
+              <div onclick="selectDemoVerse(2)" id="demoVerse2" class="p-2.5 rounded-xl border border-gold bg-amber-50/80 cursor-pointer transition">
+                <span>فَأَلْهَمَهَا </span>
+                <span onclick="event.stopPropagation(); selectDemoWord('فُجُورَهَا', 'ضم الفاء وإتمام حركة الضم قبل الجيم', '3.1s - 5.4s', '091008', 2)" class="px-2 py-0.5 rounded-lg bg-amber-100 text-amber-900 border-b-2 border-amber-600 font-bold hover:scale-105 inline-block transition">
+                  فُجُورَهَا
+                </span>
+                <span> وَتَقْوَاهَا </span>
+                <span class="text-gold-dark text-xl mx-1">﴿٨﴾</span>
+              </div>
+
+              <!-- Verse 9 -->
+              <div onclick="selectDemoVerse(3)" id="demoVerse3" class="p-2.5 rounded-xl border border-transparent hover:border-gold/60 hover:bg-amber-50/60 cursor-pointer transition">
+                <span>قَدْ أَفْلَحَ مَنْ </span>
+                <span onclick="event.stopPropagation(); selectDemoWord('زَكَّاهَا', 'تحقيق تشديد الكاف مع الهمس', '5.6s - 7.8s', '091009', 3)" class="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-900 border-b-2 border-emerald-600 font-bold hover:scale-105 inline-block transition">
+                  زَكَّاهَا
+                </span>
+                <span class="text-gold-dark text-xl mx-1">﴿٩﴾</span>
+              </div>
+
+            </div>
+
+            <!-- AI Timeline Bar -->
+            <div class="mt-3 pt-3 border-t border-parchment-sand">
+              <div class="flex items-center justify-between text-xs font-bold text-stone-600 mb-1.5">
+                <span>🤖 شريط تقسيم الصوت التلقائي (Whisper Quran ASR + CTC Alignment):</span>
+                <span id="demoTimestampBadge" class="text-maknoon font-mono bg-emerald-100 px-2 py-0.5 rounded">03.1s → 05.4s (الآية ٨)</span>
+              </div>
+              <div class="grid grid-cols-3 gap-1.5 text-[11px] font-bold text-center">
+                <button onclick="selectDemoVerse(1)" id="segBtn1" class="py-1.5 px-2 rounded-lg bg-stone-200 text-stone-700 hover:bg-amber-200 transition">
+                  الآية ﴿٧﴾ (0.0s - 2.9s)
+                </button>
+                <button onclick="selectDemoVerse(2)" id="segBtn2" class="py-1.5 px-2 rounded-lg bg-maknoon text-white shadow transition">
+                  الآية ﴿٨﴾ (3.1s - 5.4s)
+                </button>
+                <button onclick="selectDemoVerse(3)" id="segBtn3" class="py-1.5 px-2 rounded-lg bg-stone-200 text-stone-700 hover:bg-amber-200 transition">
+                  الآية ﴿٩﴾ (5.6s - 7.8s)
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Word Inspector & 3-Way Audio Comparison -->
+          <div class="lg:col-span-5 bg-white rounded-2xl border-2 border-maknoon/20 p-5 shadow-sm flex flex-col justify-between">
+            <div>
+              <div class="flex items-center justify-between border-b border-stone-100 pb-3">
+                <div>
+                  <span class="text-[11px] font-bold text-stone-400">بطاقة الفحص والمقارنة الصوتية</span>
+                  <h3 id="inspectorWordTitle" class="quran-text text-3xl font-bold text-maknoon-dark mt-0.5">فُجُورَهَا</h3>
+                </div>
+                <span id="inspectorVerseBadge" class="px-3 py-1 rounded-xl bg-amber-100 text-amber-900 font-bold text-xs">
+                  سورة الشمس • آية ٨
+                </span>
+              </div>
+
+              <!-- Error Details -->
+              <div class="mt-3 p-3 rounded-xl bg-red-50 border border-red-200 text-xs space-y-1">
+                <div class="font-bold text-red-900">📌 ملاحظة المعلم المسجلة على الكلمة:</div>
+                <div id="inspectorNote" class="text-red-800">ضم الفاء وإتمام حركة الضم قبل الجيم دون اختلاس.</div>
+              </div>
+
+              <!-- 3 Audio Comparison Buttons (Solving the WhatsApp Problem) -->
+              <div class="mt-4 space-y-2.5">
+                <div class="text-xs font-extrabold text-maknoon-dark">
+                  🔊 الاستماع الفوري المقارن (حل مشكلة الـ WhatsApp):
+                </div>
+
+                <!-- 1. Student Audio Segment -->
+                <button onclick="simulateAudioPlay('student')" id="btnPlayStudent" class="w-full flex items-center justify-between p-3 rounded-xl border-2 border-amber-400 bg-amber-50 hover:bg-amber-100 transition text-right">
+                  <div class="flex items-center gap-2.5">
+                    <span class="w-8 h-8 rounded-lg bg-amber-500 text-white flex items-center justify-center font-bold">▶</span>
+                    <div>
+                      <div class="text-xs font-black text-amber-950">١. سماع تلاوة الطالب لهذه الآية فقط</div>
+                      <div class="text-[11px] text-amber-800">مقطوعة تلقائياً بالذكاء الاصطناعي من التسجيل الكامل</div>
+                    </div>
+                  </div>
+                  <span class="text-[11px] font-mono font-bold bg-white px-2 py-0.5 rounded border border-amber-300" id="studentSliceTime">3.1s - 5.4s</span>
+                </button>
+
+                <!-- 2. Teacher Voice Note on Word -->
+                <button onclick="simulateAudioPlay('teacher')" id="btnPlayTeacher" class="w-full flex items-center justify-between p-3 rounded-xl border-2 border-emerald-500 bg-emerald-50 hover:bg-emerald-100 transition text-right">
+                  <div class="flex items-center gap-2.5">
+                    <span class="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold">🎙️</span>
+                    <div>
+                      <div class="text-xs font-black text-emerald-950">٢. سماع ملاحظة المعلم الصوتية للكلمة</div>
+                      <div class="text-[11px] text-emerald-800">نطق المعلم الصحيح للكلمة مع بيان خطأ الطالب</div>
+                    </div>
+                  </div>
+                  <span class="text-[11px] font-bold bg-white text-emerald-900 px-2 py-0.5 rounded border border-emerald-300">ملاحظة المعلم</span>
+                </button>
+
+                <!-- 3. Sheikh Reference Audio (Live from EveryAyah) -->
+                <button onclick="playRealSheikhAudio()" id="btnPlaySheikh" class="w-full flex items-center justify-between p-3 rounded-xl border-2 border-sky-500 bg-sky-50 hover:bg-sky-100 transition text-right">
+                  <div class="flex items-center gap-2.5">
+                    <span class="w-8 h-8 rounded-lg bg-sky-600 text-white flex items-center justify-center font-bold">🕌</span>
+                    <div>
+                      <div class="text-xs font-black text-sky-950">٣. سماع تلاوة الشيخ المتقن للآية (صوت حقيقي)</div>
+                      <div class="text-[11px] text-sky-800">الشيخ مشاري العفاسي — مربوط مباشرة بالآية</div>
+                    </div>
+                  </div>
+                  <span class="text-[11px] font-bold bg-white text-sky-900 px-2 py-0.5 rounded border border-sky-300">تشغيل حي</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Live Audio Status Indicator -->
+            <div id="audioStatusBox" class="mt-3 p-2.5 rounded-xl bg-stone-100 border border-stone-200 flex items-center justify-between text-xs">
+              <span id="audioStatusText" class="font-bold text-stone-600">اضغط على أي زر أعلاه لتجربة المقارنة الصوتية</span>
+              <div id="audioWaves" class="hidden items-end gap-1 h-4">
+                <span class="w-1 h-4 bg-maknoon rounded wave-bar"></span>
+                <span class="w-1 h-3 bg-gold rounded wave-bar" style="animation-delay:0.2s"></span>
+                <span class="w-1 h-4 bg-maknoon rounded wave-bar" style="animation-delay:0.4s"></span>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+      </div>
+    </section>
+
+    <!-- =========================================================
+         SLIDE 5: QUALITY ESCALATION & TEACHER QUALIFICATION
+         ========================================================= -->
+    <section class="slide w-full max-w-6xl h-full flex-col justify-center" data-title="تأهيل الطالب لمعلم">
+      <div class="w-full h-full rounded-3xl bg-parchment border-2 border-gold shadow-2xl p-6 sm:p-8 flex flex-col justify-between overflow-y-auto slide-scroll">
+        
+        <div>
+          <span class="text-xs font-bold text-purple-900 bg-purple-100 px-3 py-1 rounded-full border border-purple-300">
+            🛡️ ضمان الجودة قبل التوسع — كيف نضمن أن تصحيح الطالب الجديد صحيح؟
+          </span>
+          <h2 class="text-2xl sm:text-4xl font-black text-maknoon-dark mt-1.5">
+            آلية تأهيل الطالب المتقن ليصبح معلماً (نظام التصعيد والاعتماد)
+          </h2>
+          <p class="text-xs sm:text-sm text-stone-600 mt-1">
+            لا يتحول الطالب إلى معلم مستقل دفعةً واحدة؛ بل يمر بمرحلة <strong>«التصحيح تحت الإشراف والتصعيد»</strong> حتى يستقيم ميزان التصحيح لديه:
+          </p>
+        </div>
+
+        <!-- 4-Step Escalation Pipeline -->
+        <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-4 my-4">
+          
+          <!-- Step 1 -->
+          <div class="bg-white rounded-2xl p-5 border-2 border-emerald-500/40 shadow-sm flex flex-col justify-between relative">
+            <div>
+              <div class="flex items-center justify-between mb-3">
+                <span class="w-9 h-9 rounded-xl bg-emerald-700 text-white font-black flex items-center justify-center">1</span>
+                <span class="text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-full">الطالب الجديد</span>
+              </div>
+              <h3 class="font-black text-maknoon-dark text-base">يسجل الطالب الجديد تلاوته</h3>
+              <p class="text-xs text-stone-600 mt-2 leading-relaxed">
+                يدخل الطالب الجديد للمنصة ويسجل تلاوته لسورة الفاتحة أو جزء عمّ، ويقوم الذكاء الاصطناعي بتقسيمها إلى آيات.
+              </p>
+            </div>
+            <div class="mt-4 pt-2 border-t border-stone-100 text-[11px] font-bold text-emerald-700">
+              تلاوة مقسمة وجاهزة للفحص ←
+            </div>
+          </div>
+
+          <!-- Step 2 -->
+          <div class="bg-white rounded-2xl p-5 border-2 border-amber-500/50 shadow-sm flex flex-col justify-between relative">
+            <div>
+              <div class="flex items-center justify-between mb-3">
+                <span class="w-9 h-9 rounded-xl bg-amber-600 text-white font-black flex items-center justify-center">2</span>
+                <span class="text-xs font-bold text-amber-900 bg-amber-50 px-2.5 py-1 rounded-full">المعلم المتدرب (طالب متقن)</span>
+              </div>
+              <h3 class="font-black text-maknoon-dark text-base">يصححها الطالب المتقن أولاً</h3>
+              <p class="text-xs text-stone-600 mt-2 leading-relaxed">
+                يستلم <strong>الطالب المتقن (المؤهَّل حديثاً)</strong> التلاوة، ويقوم باكتشاف الأخطاء وتأشيرها على المصحف وتسجيل ملاحظاته الصوتية.
+              </p>
+            </div>
+            <div class="mt-4 pt-2 border-t border-stone-100 text-[11px] font-bold text-amber-700">
+              يُصعِّد التصحيح للمشرف للاعتماد ←
+            </div>
+          </div>
+
+          <!-- Step 3 -->
+          <div class="bg-maknoon-dark text-white rounded-2xl p-5 border-2 border-gold shadow-lg flex flex-col justify-between relative">
+            <div>
+              <div class="flex items-center justify-between mb-3">
+                <span class="w-9 h-9 rounded-xl bg-gold text-maknoon-dark font-black flex items-center justify-center">3</span>
+                <span class="text-xs font-bold text-gold-light bg-white/10 px-2.5 py-1 rounded-full">المبادر أو الشيخ المعتمد</span>
+              </div>
+              <h3 class="font-black text-gold text-base">التصعيد للمراجعة والتأكد</h3>
+              <p class="text-xs text-emerald-100 mt-2 leading-relaxed">
+                تصعد الجلسة لي (أو لشيخ آخر معتمد) لمراجعة تصحيح المعلم الجديد والتأكد من دقته وعدم تفويته لأي خطأ تجويدي.
+              </p>
+            </div>
+            <div class="mt-4 pt-2 border-t border-white/15 text-[11px] font-bold text-gold-light">
+              اعتماد التصحيح وإعادته للمعلم ←
+            </div>
+          </div>
+
+          <!-- Step 4 -->
+          <div class="bg-white rounded-2xl p-5 border-2 border-sky-500/40 shadow-sm flex flex-col justify-between relative">
+            <div>
+              <div class="flex items-center justify-between mb-3">
+                <span class="w-9 h-9 rounded-xl bg-sky-700 text-white font-black flex items-center justify-center">4</span>
+                <span class="text-xs font-bold text-sky-900 bg-sky-50 px-2.5 py-1 rounded-full">إغلاق الحلقة وبناء الثقة</span>
+              </div>
+              <h3 class="font-black text-maknoon-dark text-base">تعود للمعلم ثم للطالب، ثم يستقل!</h3>
+              <p class="text-xs text-stone-600 mt-2 leading-relaxed">
+                تُعاد التلاوة المعتمدة للمعلم فيرسلها لطالبه. ومع تكرار هذه العملية يتعود المعلم الجديد ويصبح تصحيحه متقناً ومستقلاً (بنسبة اتفاق ≥ ٨٥٪).
+              </p>
+            </div>
+            <div class="mt-4 pt-2 border-t border-stone-100 text-[11px] font-bold text-sky-800">
+              ✓ معلم معتمد جاهز لتفريع الشجرة
+            </div>
+          </div>
+
+        </div>
+
+        <!-- Bottom pedagogical stages from Charter -->
+        <div class="bg-white rounded-2xl p-4 border border-parchment-sand">
+          <div class="text-xs font-black text-maknoon-dark mb-2.5">
+            📚 المنهجية التعليمية المتدرجة داخل «غَرس» (من ميثاق المبادرة):
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+            <div class="p-2.5 rounded-xl bg-parchment border border-parchment-sand">
+              <div class="font-bold text-maknoon-dark">١. تقويم اللسان</div>
+              <div class="text-stone-600 text-[11px] mt-0.5">بالتلقين والسماع المسبق دون تعقيد نظري في الفاتحة وجزء عمّ.</div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-parchment border border-parchment-sand">
+              <div class="font-bold text-maknoon-dark">٢. التجويد النظري المبسّط</div>
+              <div class="text-stone-600 text-[11px] mt-0.5">صفحات ملخصة ومبسطة واختبار في الأحكام والأمثلة.</div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-parchment border border-parchment-sand">
+              <div class="font-bold text-maknoon-dark">٣. مرحلة التمكين</div>
+              <div class="text-stone-600 text-[11px] mt-0.5">تدريب الطالب على مهارة «اكتشاف الخطأ» أثناء التلاوة لتهيئته للتعليم.</div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-parchment border border-parchment-sand">
+              <div class="font-bold text-maknoon-dark">٤. شهادة غرس والتفريع</div>
+              <div class="text-stone-600 text-[11px] mt-0.5">إصدار «شهادة غرس» للجزء وإسناد طالبين جديدين له في شجرة الأثر.</div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- =========================================================
+         SLIDE 6: EXPONENTIAL LINEAGE TREE SIMULATOR (2->4->8->16->32)
+         ========================================================= -->
+    <section class="slide w-full max-w-6xl h-full flex-col justify-center" data-title="شجرة الأثر الأُسِّية">
+      <div class="w-full h-full rounded-3xl bg-parchment border-2 border-gold shadow-2xl p-6 sm:p-8 flex flex-col justify-between overflow-y-auto slide-scroll">
+        
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-parchment-sand pb-3">
+          <div>
+            <span class="text-xs font-bold text-emerald-900 bg-emerald-100 px-3 py-1 rounded-full border border-emerald-300">
+              🌳 النمو الأُسِّي والشجري — الصدقة الجارية المتضاعفة
+            </span>
+            <h2 class="text-2xl sm:text-3xl font-black text-maknoon-dark mt-1">
+              حاسبة ومُحاكي «شجرة الأثر» (٢ ← ٤ ← ٨ ← ١٦ ← ٣٢ ...)
+            </h2>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="stepTreeGeneration(-1)" class="px-3 py-1.5 rounded-xl bg-white border border-stone-300 text-xs font-bold hover:bg-stone-100">
+              - جيل سابق
+            </button>
+            <button onclick="stepTreeGeneration(1)" class="px-4 py-1.5 rounded-xl bg-maknoon text-gold font-black text-xs hover:bg-maknoon-light shadow">
+              + أضف جيلاً جديداً في الشجرة 🌱
+            </button>
+          </div>
+        </div>
+
+        <!-- Exponential Progression Cards (2 -> 4 -> 8 -> 16 -> 32) -->
+        <div class="grid grid-cols-3 sm:grid-cols-6 gap-2.5 my-3">
+          <div onclick="setTreeGen(1)" id="genCard1" class="cursor-pointer p-3 rounded-2xl border-2 border-maknoon bg-maknoon text-white text-center transition">
+            <div class="text-[11px] text-emerald-200">الجيل ١</div>
+            <div class="text-2xl font-black text-gold">2</div>
+            <div class="text-[10px] text-emerald-100">طالبين متقنين</div>
+          </div>
+          <div onclick="setTreeGen(2)" id="genCard2" class="cursor-pointer p-3 rounded-2xl border-2 border-gold bg-white text-center transition">
+            <div class="text-[11px] text-stone-500">الجيل ٢</div>
+            <div class="text-2xl font-black text-maknoon-dark">4</div>
+            <div class="text-[10px] text-stone-500">طلاب معلمين</div>
+          </div>
+          <div onclick="setTreeGen(3)" id="genCard3" class="cursor-pointer p-3 rounded-2xl border-2 border-gold bg-white text-center transition">
+            <div class="text-[11px] text-stone-500">الجيل ٣</div>
+            <div class="text-2xl font-black text-maknoon-dark">8</div>
+            <div class="text-[10px] text-stone-500">طلاب معلمين</div>
+          </div>
+          <div onclick="setTreeGen(4)" id="genCard4" class="cursor-pointer p-3 rounded-2xl border-2 border-gold bg-white text-center transition">
+            <div class="text-[11px] text-stone-500">الجيل ٤</div>
+            <div class="text-2xl font-black text-maknoon-dark">16</div>
+            <div class="text-[10px] text-stone-500">طالباً معلماً</div>
+          </div>
+          <div onclick="setTreeGen(5)" id="genCard5" class="cursor-pointer p-3 rounded-2xl border-2 border-gold bg-white text-center transition">
+            <div class="text-[11px] text-stone-500">الجيل ٥</div>
+            <div class="text-2xl font-black text-maknoon-dark">32</div>
+            <div class="text-[10px] text-stone-500">طالباً معلماً</div>
+          </div>
+          <div onclick="setTreeGen(10)" id="genCard10" class="cursor-pointer p-3 rounded-2xl border-2 border-amber-400 bg-amber-50 text-center transition">
+            <div class="text-[11px] text-amber-900 font-bold">الجيل ١٠ / السنوي</div>
+            <div class="text-xl sm:text-2xl font-black text-amber-800">+10,000</div>
+            <div class="text-[10px] text-amber-900">هدف الميثاق السنوي</div>
+          </div>
+        </div>
+
+        <!-- Visual Interactive Tree & Calculator -->
+        <div class="grid lg:grid-cols-12 gap-4 items-stretch flex-1">
+          
+          <!-- Visual Tree Canvas -->
+          <div class="lg:col-span-8 bg-white rounded-2xl border border-parchment-sand p-4 flex flex-col justify-between overflow-hidden">
+            <div class="flex items-center justify-between text-xs border-b border-stone-100 pb-2">
+              <span class="font-bold text-maknoon-dark">🌿 التمثيل البصري لشجرة السند التعليمي في منصة «غَرس»</span>
+              <span id="treeGenLabel" class="font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full">معروض حالياً: ٤ أجيال</span>
+            </div>
+
+            <div id="treeVisualContainer" class="my-auto py-3 flex flex-col items-center justify-center gap-3 overflow-x-auto">
+              <!-- Populated dynamically by JS -->
+            </div>
+
+            <div class="text-[11px] text-stone-500 flex items-center justify-between pt-2 border-t border-stone-100">
+              <span>كل عقدة في الشجرة تحسب تلقائياً في ميزان من كان سبباً في تعليمهم</span>
+              <span class="text-maknoon font-bold">«الدال على الخير كفاعله»</span>
+            </div>
+          </div>
+
+          <!-- Impact Calculator Panel -->
+          <div class="lg:col-span-4 bg-maknoon-dark text-white rounded-2xl p-5 border border-gold/40 flex flex-col justify-between">
+            <div>
+              <h3 class="font-black text-gold text-base border-b border-white/15 pb-2">
+                🧮 حاسبة مضاعفة الأثر
+              </h3>
+
+              <div class="mt-3 space-y-3 text-xs">
+                <div>
+                  <div class="flex justify-between mb-1">
+                    <span class="text-emerald-200">عدد الطلاب لكل معلم متقن:</span>
+                    <span id="calcFactorLabel" class="font-black text-gold">2 طالبين</span>
+                  </div>
+                  <input id="calcFactorInput" type="range" min="2" max="5" value="2" oninput="updateExponentialCalc()" class="w-full accent-amber-400 cursor-pointer" />
+                  <div class="flex justify-between text-[10px] text-emerald-300/70">
+                    <span>٢ (أبسط تفرع)</span>
+                    <span>٣</span>
+                    <span>٤</span>
+                    <span>٥ (سقف الميثاق)</span>
+                  </div>
+                </div>
+
+                <div class="p-3 rounded-xl bg-white/10 border border-white/15 space-y-2">
+                  <div class="flex justify-between">
+                    <span class="text-emerald-100">طلاب الجيل المختار:</span>
+                    <span id="calcCurrentGenCount" class="font-black text-lg text-white">16</span>
+                  </div>
+                  <div class="flex justify-between">
+                    <span class="text-emerald-100">إجمالي المستفيدين التراكمي:</span>
+                    <span id="calcCumulativeCount" class="font-black text-xl text-gold">30</span>
+                  </div>
+                  <div class="flex justify-between">
+                    <span class="text-emerald-100">آيات جزء عمّ المتقنة تراكمياً:</span>
+                    <span id="calcTotalVerses" class="font-black text-emerald-300">16,920 آية</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="mt-3 p-3 rounded-xl bg-gold/15 border border-gold/40 text-xs leading-relaxed text-gold-light">
+              <strong>🌟 سر القوة:</strong>
+              بمجرد أن يعلّم كل طالب متقن <strong>طالبين فقط</strong>، نصل في ١٢ دفعة متتالية إلى أكثر من <strong>٨,٠٠٠ متقن</strong> دون ضغط على معلم واحد!
+            </div>
+          </div>
+
+        </div>
+
+      </div>
+    </section>
+
+    <!-- =========================================================
+         SLIDE 7: LIVE PLATFORM TOUR & DEMO LAUNCHER
+         ========================================================= -->
+    <section class="slide w-full max-w-6xl h-full flex-col justify-center" data-title="جولة المنصة الحية (Demo)">
+      <div class="w-full h-full rounded-3xl bg-parchment border-2 border-gold shadow-2xl p-6 sm:p-8 flex flex-col justify-between overflow-y-auto slide-scroll">
+        
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-parchment-sand pb-3">
+          <div>
+            <span class="text-xs font-bold text-maknoon bg-maknoon-soft px-3 py-1 rounded-full border border-maknoon/20">
+              💻 المنصة جاهزة ومبرمجة بالكامل — جولة العرض الحي (Live Demo)
+            </span>
+            <h2 class="text-2xl sm:text-4xl font-black text-maknoon-dark mt-1">
+              مكونات موقع «غَرس» التي سنستعرضها الآن
+            </h2>
+          </div>
+          <a href="http://localhost:3000" target="_blank" class="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-maknoon hover:bg-maknoon-light text-gold font-black text-sm shadow-lg transition pulse-gold">
+            <span>🚀 فتح المنصة الحية (localhost:3000)</span>
+          </a>
+        </div>
+
+        <!-- 6 Core Modules of the Platform -->
+        <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5 my-3">
+          
+          <div class="bg-white rounded-2xl p-4 border border-parchment-sand shadow-sm">
+            <div class="flex items-center justify-between mb-2">
+              <span class="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center text-lg">📖</span>
+              <span class="text-[11px] font-mono text-stone-400">/mushaf/[page]</span>
+            </div>
+            <h3 class="font-black text-maknoon-dark text-base">١. المصحف الإلكتروني التفاعلي</h3>
+            <p class="text-xs text-stone-600 mt-1 leading-relaxed">
+              خطوط مصحف المدينة (QCF v2)، ضغطة مطولة لتحديد الخطأ على <strong>الكلمة أو الحرف داخل الكلمة</strong> مع تحديد نوع الخطأ وتكراره.
+            </p>
+          </div>
+
+          <div class="bg-white rounded-2xl p-4 border border-parchment-sand shadow-sm">
+            <div class="flex items-center justify-between mb-2">
+              <span class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center text-lg">🎙️</span>
+              <span class="text-[11px] font-mono text-stone-400">/mushaf/session/[id]</span>
+            </div>
+            <h3 class="font-black text-maknoon-dark text-base">٢. جلسات التسميع وتقسيم الـ AI</h3>
+            <p class="text-xs text-stone-600 mt-1 leading-relaxed">
+              تسجيل صوتي مباشر داخل الجلسة، تقسيم آلي للآيات بالذكاء الاصطناعي، وسماع صوت الطالب والمعلم والشيخ لكل آية.
+            </p>
+          </div>
+
+          <div class="bg-white rounded-2xl p-4 border border-parchment-sand shadow-sm">
+            <div class="flex items-center justify-between mb-2">
+              <span class="w-9 h-9 rounded-xl bg-purple-100 text-purple-800 flex items-center justify-center text-lg">🌳</span>
+              <span class="text-[11px] font-mono text-stone-400">/stats & /teacher</span>
+            </div>
+            <h3 class="font-black text-maknoon-dark text-base">٣. شجرة الأثر وتحول الطالب لمعلم</h3>
+            <p class="text-xs text-stone-600 mt-1 leading-relaxed">
+              بمجرد اجتياز الجزء يتحول الطالب تلقائياً إلى معلم مؤهل لهذا الجزء، وتُبنى شجرة الأثر بعدد من كان سبباً في تعليمهم.
+            </p>
+          </div>
+
+          <div class="bg-white rounded-2xl p-4 border border-parchment-sand shadow-sm">
+            <div class="flex items-center justify-between mb-2">
+              <span class="w-9 h-9 rounded-xl bg-sky-100 text-sky-800 flex items-center justify-center text-lg">🏅</span>
+              <span class="text-[11px] font-mono text-stone-400">/committee & /exams</span>
+            </div>
+            <h3 class="font-black text-maknoon-dark text-base">٤. لجنة الاختبارات و«شهادة غرس»</h3>
+            <p class="text-xs text-stone-600 mt-1 leading-relaxed">
+              ترشيح الطلاب المتقنين، جدولة الاختبارات، اعتماد النتيجة، وإصدار «شهادة غرس» مع ربط السند بمعلمه المرشِّح.
+            </p>
+          </div>
+
+          <div class="bg-white rounded-2xl p-4 border border-parchment-sand shadow-sm">
+            <div class="flex items-center justify-between mb-2">
+              <span class="w-9 h-9 rounded-xl bg-rose-100 text-rose-800 flex items-center justify-center text-lg">⚠️</span>
+              <span class="text-[11px] font-mono text-stone-400">/common-errors</span>
+            </div>
+            <h3 class="font-black text-maknoon-dark text-base">٥. موسوعة الأخطاء الشائعة والمصادر</h3>
+            <p class="text-xs text-stone-600 mt-1 leading-relaxed">
+              قاعدة بيانات لأشهر الأخطاء في كل جزء مع مقارنة الصواب والخطأ بالصوت والصورة لتسهيل المراجعة الذاتية.
+            </p>
+          </div>
+
+          <div class="bg-white rounded-2xl p-4 border border-parchment-sand shadow-sm">
+            <div class="flex items-center justify-between mb-2">
+              <span class="w-9 h-9 rounded-xl bg-stone-200 text-stone-800 flex items-center justify-center text-lg">🔒</span>
+              <span class="text-[11px] font-mono text-stone-400">/chat & /watch</span>
+            </div>
+            <h3 class="font-black text-maknoon-dark text-base">٦. خصوصية عالية + متابعة الوالدين</h3>
+            <p class="text-xs text-stone-600 mt-1 leading-relaxed">
+              التعامل برمز مستخدم سداسي (`user_code`) لحماية الخصوصية، مع محادثة مباشرة بين المعلم وطالبه، ورابط مشاهدة لأولياء الأمور.
+            </p>
+          </div>
+
+        </div>
+
+        <!-- Demo Walkthrough Cheat-Sheet for Presenter -->
+        <div class="bg-maknoon-dark text-white rounded-2xl p-4 border border-gold/40 flex flex-wrap items-center justify-between gap-4 text-xs">
+          <div class="space-y-1">
+            <div class="font-black text-gold text-sm">🔑 بيانات الدخول السريعة أثناء استعراض الـ Demo أمام اللجنة:</div>
+            <div class="text-emerald-100">
+              • حساب المعلم والمشرف: <code class="bg-black/30 px-2 py-0.5 rounded text-gold-light select-all">demo-t1@ghars-demo.local</code>
+              • حساب الطالب: <code class="bg-black/30 px-2 py-0.5 rounded text-gold-light select-all">demo-x01@ghars-demo.local</code>
+              • كلمة المرور الموحدة: <code class="bg-black/30 px-2 py-0.5 rounded text-gold-light select-all">GharsDemo#2026</code>
+            </div>
+          </div>
+          <div class="text-left">
+            <span class="px-3 py-1.5 rounded-xl bg-white/10 border border-white/20 text-emerald-200 font-bold">
+              18 حساباً تجريبياً جاهزاً بالبيانات والشجرة
+            </span>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- =========================================================
+         SLIDE 8: CLOSING & SADAQAH JARIYAH
+         ========================================================= -->
+    <section class="slide w-full max-w-6xl h-full flex-col justify-center" data-title="الخاتمة والصدقة الجارية">
+      <div class="w-full h-full rounded-3xl bg-gradient-to-br from-maknoon-dark via-maknoon to-emerald-950 border-2 border-gold shadow-2xl p-6 sm:p-12 flex flex-col justify-between text-white text-center relative overflow-y-auto slide-scroll">
+        
+        <div class="flex items-center justify-center gap-2">
+          <span class="px-4 py-1.5 rounded-full text-xs font-bold bg-gold/20 border border-gold text-gold-light">
+            🌱 مبادرة غَرْس • مركز تفعيل الخاتمين «مؤثرون» • جائزة غيث
+          </span>
+        </div>
+
+        <div class="my-auto max-w-3xl mx-auto space-y-6 py-6">
+          <div class="w-20 h-20 mx-auto rounded-3xl bg-gold/20 border-2 border-gold flex items-center justify-center text-4xl shadow-xl">
+            🌳
+          </div>
+
+          <h2 class="quran-text text-3xl sm:text-5xl font-bold text-gold-light leading-relaxed">
+            «إِذَا مَاتَالإِنْسَانُ انْقَطَعَ عَنْهُ عَمَلُهُ إِلا مِنْ ثَلاثَةٍ: إِلا مِنْ صَدَقَةٍ جَارِيَةٍ، أَوْ عِلْمٍ يُنْتَفَعُ بِهِ...»
+          </h2>
+
+          <p class="text-lg sm:text-2xl text-emerald-100 leading-relaxed font-medium">
+            تعليم القرآن وتقويم الألسنة بكتاب الله هو <span class="text-gold font-extrabold">أعظم الصدقات الجارية</span>.
+            هدفنا في «غَرس» أن نجعل طريق الإتقان والتسميع <span class="underline decoration-gold">مُيسَّراً، غير متزامن، ولا يستهلك وقتاً كبيراً</span>، ليتحول كل طالب متقن إلى غرسٍ جديد يثمر في مجتمعه ووطنه.
+          </p>
+
+          <div class="grid sm:grid-cols-3 gap-4 pt-4 text-right">
+            <div class="bg-white/10 border border-gold/30 rounded-2xl p-4">
+              <div class="text-gold font-black text-base">✓ أثرٌ مُثبَت ميدانياً</div>
+              <p class="text-xs text-emerald-100 mt-1">تحسن ملموس مع الطلاب الأوائل، وتجربة حقيقية قادت لتطوير المنصة.</p>
+            </div>
+            <div class="bg-white/10 border border-gold/30 rounded-2xl p-4">
+              <div class="text-gold font-black text-base">✓ ابتكارٌ تقني بالذكاء الاصطناعي</div>
+              <p class="text-xs text-emerald-100 mt-1">تقسيم التلاوة آلياً على الآيات وحل جذري لمشكلة التسجيلات الصوتية.</p>
+            </div>
+            <div class="bg-white/10 border border-gold/30 rounded-2xl p-4">
+              <div class="text-gold font-black text-base">✓ استدامةٌ وتوسع شجري</div>
+              <p class="text-xs text-emerald-100 mt-1">عمل تطوعي ١٠٠٪ يتضاعف أثره أُسِّياً (٢ ← ٤ ← ٨ ← ١٦ ← ٣٢...).</p>
+            </div>
+          </div>
+
+          <div class="pt-4 flex flex-wrap items-center justify-center gap-4">
+            <a href="http://localhost:3000" target="_blank" class="px-6 py-3.5 rounded-2xl bg-gold hover:bg-gold-light text-maknoon-dark font-black text-base shadow-xl transition">
+              🚀 الانتقال إلى العرض الحي للمنصة (Live Demo)
+            </a>
+            <button onclick="goToSlide(0)" class="px-5 py-3.5 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/25 text-white font-bold text-sm transition">
+              🔄 العودة للشريحة الأولى
+            </button>
+          </div>
+        </div>
+
+        <div class="text-xs text-emerald-200/80 border-t border-white/15 pt-4 flex flex-wrap items-center justify-between gap-2">
+          <span>المبادر: عبدالرحمن محمد باغشير • جامع الحمودي بجدة</span>
+          <span>نسأل الله أن يتقبل هذا العمل ويجعله خالصاً لوجهه الكريم</span>
+        </div>
+
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Bottom Control Bar -->
+  <footer class="relative z-20 flex items-center justify-between px-6 py-3 bg-maknoon-dark/95 border-t border-gold/25 text-white">
+    <div class="flex items-center gap-2">
+      <button onclick="prevSlide()" id="btnPrev" class="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-40 text-xs sm:text-sm font-bold transition">
+        <span>→</span>
+        <span>السابق</span>
+      </button>
+      <button onclick="nextSlide()" id="btnNext" class="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gold hover:bg-gold-light text-maknoon-dark disabled:opacity-40 text-xs sm:text-sm font-black transition">
+        <span>التالي</span>
+        <span>←</span>
+      </button>
+    </div>
+
+    <!-- Progress Indicator -->
+    <div class="flex items-center gap-3">
+      <span id="slideCounter" class="text-xs sm:text-sm font-bold text-gold-light">1 / 8</span>
+      <div class="w-32 sm:w-56 h-2 bg-white/10 rounded-full overflow-hidden">
+        <div id="slideProgressBar" class="h-full bg-gold transition-all duration-300" style="width: 12.5%"></div>
+      </div>
+    </div>
+
+    <div class="hidden sm:flex items-center gap-2 text-xs text-emerald-200">
+      <span>التنقل بالكيبورد:</span>
+      <kbd class="px-2 py-0.5 rounded bg-white/10 border border-white/20 font-mono">←</kbd>
+      <kbd class="px-2 py-0.5 rounded bg-white/10 border border-white/20 font-mono">→</kbd>
+    </div>
+  </footer>
+
+  <!-- =========================================================
+       MODAL: LIVE STATS CUSTOMIZER
+       ========================================================= -->
+  <div id="editStatsModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+    <div class="bg-parchment rounded-3xl border-2 border-gold max-w-md w-full p-6 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-parchment-sand pb-3">
+        <h3 class="font-black text-maknoon-dark text-lg">⚙️ تخصيص إحصائيات العرض</h3>
+        <button onclick="closeEditStatsModal()" class="text-stone-500 hover:text-stone-800 font-bold text-xl">✕</button>
+      </div>
+      <p class="text-xs text-stone-600">
+        يمكنك تعديل أي رقم هنا ليظهر فوراً في شرائح العرض أمام اللجنة:
+      </p>
+      <div class="space-y-3 text-xs">
+        <div>
+          <label class="font-bold text-maknoon-dark block mb-1">عدد الطلاب المصحح لهم فعلياً:</label>
+          <input id="inputStudents" type="text" value="4" class="w-full rounded-xl border border-gold bg-white px-3 py-2 font-bold" />
+        </div>
+        <div>
+          <label class="font-bold text-maknoon-dark block mb-1">عدد الآيات المصححة والمراجعة:</label>
+          <input id="inputVerses" type="text" value="+1,140" class="w-full rounded-xl border border-gold bg-white px-3 py-2 font-bold" />
+        </div>
+        <div>
+          <label class="font-bold text-maknoon-dark block mb-1">إجمالي وقت التصحيح والتدريب (بالساعات):</label>
+          <input id="inputHours" type="text" value="~28" class="w-full rounded-xl border border-gold bg-white px-3 py-2 font-bold" />
+        </div>
+        <div>
+          <label class="font-bold text-maknoon-dark block mb-1">عدد مواضع الأخطاء المرصودة:</label>
+          <input id="inputErrors" type="text" value="+95" class="w-full rounded-xl border border-gold bg-white px-3 py-2 font-bold" />
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button onclick="closeEditStatsModal()" class="px-4 py-2 rounded-xl border border-stone-300 text-xs font-bold">إلغاء</button>
+        <button onclick="saveCustomStats()" class="px-4 py-2 rounded-xl bg-maknoon text-gold font-black text-xs">حفظ وتحديث العرض</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive Presentation Script -->
+  <script>
+    const slides = Array.from(document.querySelectorAll('.slide'));
+    let currentSlide = 0;
+
+    function buildTopNav() {
+      const nav = document.getElementById('topNavPills');
+      nav.innerHTML = '';
+      slides.forEach((slide, idx) => {
+        const title = slide.getAttribute('data-title') || `شريحة ${idx + 1}`;
+        const btn = document.createElement('button');
+        btn.className = idx === currentSlide
+          ? 'px-3 py-1 rounded-lg text-xs font-black bg-gold text-maknoon-dark transition'
+          : 'px-3 py-1 rounded-lg text-xs font-bold text-emerald-100/80 hover:text-white hover:bg-white/10 transition';
+        btn.textContent = `${idx + 1}. ${title}`;
+        btn.onclick = () => goToSlide(idx);
+        nav.appendChild(btn);
+      });
+    }
+
+    function updateSlideUI() {
+      slides.forEach((slide, idx) => {
+        if (idx === currentSlide) {
+          slide.classList.add('active');
+        } else {
+          slide.classList.remove('active');
+        }
+      });
+      document.getElementById('slideCounter').textContent = `${currentSlide + 1} / ${slides.length}`;
+      const pct = ((currentSlide + 1) / slides.length) * 100;
+      document.getElementById('slideProgressBar').style.width = `${pct}%`;
+      document.getElementById('btnPrev').disabled = currentSlide === 0;
+      document.getElementById('btnNext').disabled = currentSlide === slides.length - 1;
+      buildTopNav();
+    }
+
+    function goToSlide(index) {
+      if (index < 0 || index >= slides.length) return;
+      stopAnyAudio();
+      currentSlide = index;
+      updateSlideUI();
+    }
+
+    function nextSlide() {
+      if (currentSlide < slides.length - 1) goToSlide(currentSlide + 1);
+    }
+
+    function prevSlide() {
+      if (currentSlide > 0) goToSlide(currentSlide - 1);
+    }
+
+    // Keyboard navigation (RTL aware: Left arrow = Next, Right arrow = Previous)
+    window.addEventListener('keydown', (e) => {
+      if (document.getElementById('editStatsModal').classList.contains('flex')) return;
+      if (e.key === 'ArrowLeft' || e.key === ' ' || e.key === 'PageDown') {
+        e.preventDefault();
+        nextSlide();
+      } else if (e.key === 'ArrowRight' || e.key === 'PageUp') {
+        e.preventDefault();
+        prevSlide();
+      } else if (e.key === 'f' || e.key === 'F') {
+        toggleFullScreen();
+      }
+    });
+
+    function toggleFullScreen() {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+
+    // =====================================================
+    // SLIDE 4: Interactive AI Mushaf Demo Logic
+    // =====================================================
+    let currentDemoAyahCode = '091008';
+    let activeAudio = null;
+    let synthTimeout = null;
+
+    const demoVersesData = {
+      1: {
+        word: 'سَوَّاهَا',
+        note: 'مد طبيعي بمقدار حركتين مع عدم تفخيم السين.',
+        slice: '1.4s - 2.9s',
+        code: '091007',
+        badge: 'سورة الشمس • آية ٧',
+        segText: '01.4s → 02.9s (الآية ٧)'
+      },
+      2: {
+        word: 'فُجُورَهَا',
+        note: 'ضم الفاء وإتمام حركة الضم قبل الجيم دون اختلاس.',
+        slice: '3.1s - 5.4s',
+        code: '091008',
+        badge: 'سورة الشمس • آية ٨',
+        segText: '03.1s → 05.4s (الآية ٨)'
+      },
+      3: {
+        word: 'زَكَّاهَا',
+        note: 'تحقيق تشديد الكاف مع الهمس والمد الطبيعي.',
+        slice: '5.6s - 7.8s',
+        code: '091009',
+        badge: 'سورة الشمس • آية ٩',
+        segText: '05.6s → 07.8s (الآية ٩)'
+      }
+    };
+
+    function selectDemoVerse(idx) {
+      const data = demoVersesData[idx];
+      if (!data) return;
+      selectDemoWord(data.word, data.note, data.slice, data.code, idx);
+    }
+
+    function selectDemoWord(word, note, slice, ayahCode, verseIdx) {
+      stopAnyAudio();
+      currentDemoAyahCode = ayahCode;
+      document.getElementById('inspectorWordTitle').textContent = word;
+      document.getElementById('inspectorNote').textContent = note;
+      document.getElementById('studentSliceTime').textContent = slice;
+      document.getElementById('inspectorVerseBadge').textContent = demoVersesData[verseIdx].badge;
+      document.getElementById('demoTimestampBadge').textContent = demoVersesData[verseIdx].segText;
+
+      [1, 2, 3].forEach((i) => {
+        const vEl = document.getElementById(`demoVerse${i}`);
+        const sBtn = document.getElementById(`segBtn${i}`);
+        if (i === verseIdx) {
+          vEl.className = 'p-2.5 rounded-xl border-2 border-gold bg-amber-50/90 cursor-pointer transition';
+          sBtn.className = 'py-1.5 px-2 rounded-lg bg-maknoon text-white shadow transition';
+        } else {
+          vEl.className = 'p-2.5 rounded-xl border border-transparent hover:border-gold/60 hover:bg-amber-50/60 cursor-pointer transition';
+          sBtn.className = 'py-1.5 px-2 rounded-lg bg-stone-200 text-stone-700 hover:bg-amber-200 transition';
+        }
+      });
+    }
+
+    function stopAnyAudio() {
+      if (activeAudio) {
+        activeAudio.pause();
+        activeAudio = null;
+      }
+      if (synthTimeout) {
+        clearTimeout(synthTimeout);
+        synthTimeout = null;
+      }
+      const waves = document.getElementById('audioWaves');
+      if (waves) {
+        waves.classList.add('hidden');
+        waves.classList.remove('flex');
+      }
+    }
+
+    function simulateAudioPlay(kind) {
+      stopAnyAudio();
+      const statusText = document.getElementById('audioStatusText');
+      const waves = document.getElementById('audioWaves');
+      waves.classList.remove('hidden');
+      waves.classList.add('flex');
+
+      const word = document.getElementById('inspectorWordTitle').textContent;
+      const slice = document.getElementById('studentSliceTime').textContent;
+
+      if (kind === 'student') {
+        statusText.textContent = `▶ جاري تشغيل مقطع الطالب المقسّم بالـ AI (${slice}) عند كلمة «${word}»...`;
+      } else {
+        statusText.textContent = `🎙️ جاري تشغيل ملاحظة المعلم الصوتية لتصحيح كلمة «${word}»...`;
+      }
+
+      // Play a gentle WebAudio tone so the presenter gets tactile audio feedback even offline
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = kind === 'student' ? 440 : 528;
+        gain.gain.setValueAtTime(0.05, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.6);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.6);
+      } catch (_) {}
+
+      synthTimeout = setTimeout(() => {
+        stopAnyAudio();
+        statusText.textContent = '✓ اكتمل تشغيل المقطع الصوتي المحدد.';
+      }, 2800);
+    }
+
+    function playRealSheikhAudio() {
+      stopAnyAudio();
+      const statusText = document.getElementById('audioStatusText');
+      const waves = document.getElementById('audioWaves');
+      waves.classList.remove('hidden');
+      waves.classList.add('flex');
+
+      const url = `https://everyayah.com/data/Alafasy_128kbps/${currentDemoAyahCode}.mp3`;
+      statusText.textContent = '🕌 جاري تشغيل تلاوة الشيخ مشاري العفاسي للآية...';
+      const audio = new Audio(url);
+      activeAudio = audio;
+      audio.onended = () => {
+        stopAnyAudio();
+        statusText.textContent = '✓ اكتمل سماع تلاوة الشيخ للآية.';
+      };
+      audio.onerror = () => {
+        stopAnyAudio();
+        statusText.textContent = '⚠️ تعذر الاتصال بالإنترنت لجلب صوت الشيخ (يعمل تلقائياً عند توفر الشبكة).';
+      };
+      audio.play().catch(() => {
+        stopAnyAudio();
+        statusText.textContent = '⚠️ تعذر تشغيل الصوت التلقائي.';
+      });
+    }
+
+    // =====================================================
+    // SLIDE 6: Exponential Lineage Tree Simulator
+    // =====================================================
+    let currentTreeGen = 4;
+
+    function setTreeGen(gen) {
+      currentTreeGen = gen;
+      renderTreeSimulator();
+    }
+
+    function stepTreeGeneration(delta) {
+      const allowed = [1, 2, 3, 4, 5, 10];
+      let idx = allowed.indexOf(currentTreeGen);
+      if (idx === -1) idx = 3;
+      idx = Math.max(0, Math.min(allowed.length - 1, idx + delta));
+      currentTreeGen = allowed[idx];
+      renderTreeSimulator();
+    }
+
+    function updateExponentialCalc() {
+      renderTreeSimulator();
+    }
+
+    function renderTreeSimulator() {
+      const factor = Number(document.getElementById('calcFactorInput').value || 2);
+      document.getElementById('calcFactorLabel').textContent = `${factor} طلاب لكل معلم`;
+
+      // Highlight selected generation card
+      [1, 2, 3, 4, 5, 10].forEach((g) => {
+        const card = document.getElementById(`genCard${g}`);
+        if (!card) return;
+        if (g === currentTreeGen) {
+          card.className = 'cursor-pointer p-3 rounded-2xl border-2 border-gold bg-maknoon text-white text-center shadow-lg scale-105 transition';
+        } else {
+          card.className = 'cursor-pointer p-3 rounded-2xl border-2 border-gold/50 bg-white text-maknoon-dark text-center hover:bg-amber-50 transition';
+        }
+      });
+
+      const genCount = Math.pow(factor, currentTreeGen);
+      let cumulative = 0;
+      for (let i = 1; i <= currentTreeGen; i++) {
+        cumulative += Math.pow(factor, i);
+      }
+
+      document.getElementById('calcCurrentGenCount').textContent = genCount.toLocaleString('en-US');
+      document.getElementById('calcCumulativeCount').textContent = cumulative.toLocaleString('en-US');
+      document.getElementById('calcTotalVerses').textContent = `${(cumulative * 564).toLocaleString('en-US')} آية`;
+      document.getElementById('treeGenLabel').textContent = `معروض حالياً: حتى الجيل ${currentTreeGen} (معامل تفريع ${factor})`;
+
+      // Render visual tree rows (up to 4 visual levels so it fits cleanly)
+      const container = document.getElementById('treeVisualContainer');
+      container.innerHTML = '';
+
+      const visualLevels = Math.min(currentTreeGen, 4);
+
+      // Root node (Founder)
+      const rootRow = document.createElement('div');
+      rootRow.className = 'flex flex-col items-center';
+      rootRow.innerHTML = `
+        <div class="px-4 py-1.5 rounded-full bg-gold text-maknoon-dark font-black text-xs shadow border border-maknoon">
+          🌱 المبادر / المعلم المؤسس
+        </div>
+        <div class="w-0.5 h-3 bg-gold"></div>
+      `;
+      container.appendChild(rootRow);
+
+      for (let lvl = 1; lvl <= visualLevels; lvl++) {
+        const count = Math.pow(2, lvl); // visual representation uses binary branching for clean layout
+        const row = document.createElement('div');
+        row.className = 'flex flex-wrap items-center justify-center gap-1.5 sm:gap-2.5 tree-node-enter';
+
+        for (let n = 1; n <= count; n++) {
+          const pill = document.createElement('div');
+          pill.className = lvl === visualLevels
+            ? 'px-2.5 py-1 rounded-xl bg-maknoon text-gold-light font-bold text-[11px] border border-gold shadow-sm'
+            : 'px-2.5 py-1 rounded-xl bg-emerald-50 text-maknoon-dark font-bold text-[11px] border border-emerald-300';
+          pill.textContent = lvl <= 2 ? `جيل ${lvl} • معلم #${n}` : `طالب متقن #${n}`;
+          row.appendChild(pill);
+        }
+        container.appendChild(row);
+      }
+
+      if (currentTreeGen > 4) {
+        const moreBadge = document.createElement('div');
+        moreBadge.className = 'mt-2 px-4 py-1.5 rounded-full bg-amber-100 border border-amber-400 text-amber-950 font-black text-xs tree-node-enter';
+        moreBadge.textContent = `+ يستمر التفرع الأُسِّي حتى الجيل ${currentTreeGen} (${cumulative.toLocaleString('en-US')} مستفيد تراكمي)`;
+        container.appendChild(moreBadge);
+      }
+    }
+
+    // =====================================================
+    // LIVE STATS MODAL CUSTOMIZER
+    // =====================================================
+    function openEditStatsModal() {
+      const modal = document.getElementById('editStatsModal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeEditStatsModal() {
+      const modal = document.getElementById('editStatsModal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    function saveCustomStats() {
+      const s = document.getElementById('inputStudents').value.trim();
+      const v = document.getElementById('inputVerses').value.trim();
+      const h = document.getElementById('inputHours').value.trim();
+      const e = document.getElementById('inputErrors').value.trim();
+
+      if (s) {
+        document.getElementById('kpiStudents').textContent = s;
+        document.querySelectorAll('.stat-real-students').forEach(el => el.textContent = s);
+      }
+      if (v) document.getElementById('kpiVerses').textContent = v;
+      if (h) document.getElementById('kpiHours').textContent = h;
+      if (e) document.getElementById('kpiErrors').textContent = e;
+
+      closeEditStatsModal();
+    }
+
+    // Initialize
+    updateSlideUI();
+    renderTreeSimulator();
+  </script>
+</body>
+</html>

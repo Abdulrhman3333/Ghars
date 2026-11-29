@@ -13,7 +13,7 @@ const PDF_MAX_BYTES = 20 * 1024 * 1024;
 /** Grants or revokes examiner/admin. Writes are checked by RLS (user_roles admin policies). */
 export async function setRole(formData: FormData): Promise<void> {
   const userId = uuid.safeParse(formData.get('userId'));
-  const role = z.enum(['examiner', 'admin']).safeParse(formData.get('role'));
+  const role = z.enum(['examiner', 'admin', 'corrector']).safeParse(formData.get('role'));
   const grant = formData.get('grant') === 'true';
   if (!userId.success || !role.success) redirect('/admin/users?error=invalid');
 

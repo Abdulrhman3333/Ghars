@@ -784,6 +784,72 @@ begin
   perform pg_temp.as_postgres();
 end $$;
 
+-- ============ 10. peer reviews, corrector role, and draft start_page update ============
+do $$
+declare
+  v_talq smallint;
+  v_sess uuid;
+  v_pr uuid;
+  n int;
+begin
+  perform pg_temp.as_postgres();
+  select id into v_talq from public.error_types where code = 'talqeen';
+
+  -- Admin grants 'corrector' role to X; X becomes eligible to review reciter_review sessions
+  insert into public.user_roles (user_id, role) values (pg_temp.f('X'), 'corrector')
+  on conflict do nothing;
+  perform pg_temp.ok_if(private.is_certified_teacher(pg_temp.f('X')),
+    'corrector role grants teacher review eligibility');
+
+  -- Student S creates a draft reciter_review session on page 582, then updates start_page to 595 while in draft
+  perform pg_temp.act('S');
+  insert into public.mushaf_sessions (
+    reciter_id, listener_id, delivery_mode, session_flow, start_page
+  ) values (
+    pg_temp.f('S'), pg_temp.f('T'), 'direct', 'reciter_review', 582
+  ) returning id into v_sess;
+
+  update public.mushaf_sessions set start_page = 595 where id = v_sess;
+  select start_page into n from public.mushaf_sessions where id = v_sess;
+  perform pg_temp.ok_if(n = 595, 'draft session start_page can be updated when whole-Quran segmentation detects the page');
+
+  insert into public.session_audio_recordings (
+    session_id, reciter_id, storage_path, media_type, duration_seconds
+  ) values (
+    v_sess, pg_temp.f('S'),
+    pg_temp.auth_of('S')::text || '/session-audio/' || v_sess::text || '/rec.webm',
+    'audio/webm', 10
+  );
+  perform public.submit_recitation_session(v_sess);
+
+  -- Primary teacher T starts review, adds general_notes, and escalates to peer reviewer X
+  perform pg_temp.act('T');
+  perform public.start_session_review(v_sess);
+  update public.mushaf_sessions set general_notes = 'ملاحظات عامة على التلاوة' where id = v_sess;
+  insert into public.session_peer_reviews (
+    session_id, step_order, requester_id, reviewer_id, status, notes
+  ) values (
+    v_sess, 1, pg_temp.f('T'), pg_temp.f('X'), 'pending', 'أرجو مراجعة التجويد'
+  ) returning id into v_pr;
+
+  -- Peer reviewer X can see the session, add a mark, and approve the peer review
+  perform pg_temp.act('X');
+  select count(*) into n from public.mushaf_sessions where id = v_sess;
+  perform pg_temp.ok_if(n = 1, 'peer reviewer can read the escalated session');
+  insert into public.mushaf_errors (
+    session_id, reciter_id, marker_id, location, error_type_id
+  ) values (
+    v_sess, pg_temp.f('S'), pg_temp.f('X'), '91:7:1', v_talq
+  );
+  update public.session_peer_reviews
+  set status = 'approved', notes = 'تم التدقيق، ممتاز', completed_at = now()
+  where id = v_pr;
+
+  select count(*) into n from public.session_peer_reviews where id = v_pr and status = 'approved';
+  perform pg_temp.ok_if(n = 1, 'peer reviewer can approve and complete the review step');
+  perform pg_temp.as_postgres();
+end $$;
+
 rollback;
 
 select 'DB TESTS PASSED (all changes rolled back)' as result;

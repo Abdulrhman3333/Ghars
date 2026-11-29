@@ -2,11 +2,112 @@ export type SegmentResult = {
   verseKey: string;
   surahNumber: number;
   ayahNumber: number;
+  pageNumber?: number;
   startMs: number;
   endMs: number;
   text: string;
   matchScore: number;
 };
+
+export type QuranPageEntry = {
+  surah_number: number;
+  surah_name: string;
+  surah_name_ar: string;
+  ayah_number: number;
+  text: string;
+};
+
+export type QuranPagesMap = Record<string, QuranPageEntry[]>;
+
+/**
+ * Stage 1 of 2-stage global Quran verse recognition:
+ * Scores all 604 pages by word, bigram, and character 3-gram overlap with the ASR transcript
+ * and returns the top candidate page windows (e.g. [[582, 583], [595, 596], ...]).
+ */
+export function findCandidatePagesFromTranscript(
+  transcript: string,
+  pagesMap: QuranPagesMap,
+  hintPages: number[] = [],
+  topK = 5,
+): number[][] {
+  const norm = normalizeArabic(transcript);
+  const words = norm.split(' ').filter(Boolean);
+  if (words.length === 0) {
+    return hintPages.length > 0 ? [hintPages] : [[582]];
+  }
+
+  const basmala = ['بسم', 'الله', 'الرحمن', 'الرحيم'];
+  const istiadha = ['اعوذ', 'بالله', 'من', 'الشيطان', 'الرجيم'];
+  let offset = 0;
+  for (const prefix of [istiadha, basmala]) {
+    if (words.length - offset > prefix.length) {
+      const slice = words.slice(offset, offset + prefix.length).join(' ');
+      if (similarityRatio(slice, prefix.join(' ')) >= 75) {
+        offset += prefix.length;
+      }
+    }
+  }
+  const activeWords = words.length > offset ? words.slice(offset) : words;
+  const wordSet = new Set(activeWords);
+  const bigrams = new Set<string>();
+  for (let i = 0; i < activeWords.length - 1; i++) {
+    bigrams.add(`${activeWords[i]} ${activeWords[i + 1]}`);
+  }
+  const joined = activeWords.join(' ');
+  const char3Grams = new Set<string>();
+  for (let i = 0; i <= joined.length - 3; i++) {
+    char3Grams.add(joined.slice(i, i + 3));
+  }
+
+  const scored: Array<{ page: number; score: number }> = [];
+  for (let p = 1; p <= 604; p++) {
+    const ayahs = pagesMap[String(p)];
+    if (!ayahs || ayahs.length === 0) continue;
+    const pNorm = normalizeArabic(ayahs.map((a) => a.text).join(' '));
+    const pWords = pNorm.split(' ').filter(Boolean);
+    if (pWords.length === 0) continue;
+    const pWordSet = new Set(pWords);
+    let wHits = 0;
+    for (const w of wordSet) {
+      if (pWordSet.has(w)) wHits++;
+    }
+    let bHits = 0;
+    if (bigrams.size > 0) {
+      const pBigrams = new Set<string>();
+      for (let i = 0; i < pWords.length - 1; i++) {
+        pBigrams.add(`${pWords[i]} ${pWords[i + 1]}`);
+      }
+      for (const b of bigrams) {
+        if (pBigrams.has(b)) bHits++;
+      }
+    }
+    let cHits = 0;
+    if (char3Grams.size > 0) {
+      for (const g of char3Grams) {
+        if (pNorm.includes(g)) cHits++;
+      }
+    }
+    const wScore = wHits / Math.max(1, wordSet.size);
+    const bScore = bigrams.size > 0 ? bHits / bigrams.size : 0;
+    const cScore = char3Grams.size > 0 ? cHits / char3Grams.size : 0;
+    const hintBonus = hintPages.includes(p) ? 0.03 : 0;
+    const score = wScore * 0.45 + bScore * 0.35 + cScore * 0.2 + hintBonus;
+    scored.push({ page: p, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const windows: number[][] = [];
+  if (hintPages.length > 0) {
+    windows.push(hintPages);
+  }
+  for (const item of scored.slice(0, topK)) {
+    const win = item.page < 604 ? [item.page, item.page + 1] : [item.page];
+    if (!windows.some((w) => w.join(',') === win.join(','))) {
+      windows.push(win);
+    }
+  }
+  return windows.length > 0 ? windows : [[582]];
+}
 
 export type AsrWord = {
   word: string;
@@ -182,6 +283,7 @@ export function matchRecitedVersesFromAsr(
     verseKey: string;
     surahNumber: number;
     ayahNumber: number;
+    pageNumber?: number;
     text: string;
     normText: string;
     normWords: string[];
@@ -262,6 +364,7 @@ export function matchRecitedVersesFromAsr(
     verseKey: string;
     surahNumber: number;
     ayahNumber: number;
+    pageNumber?: number;
     text: string;
     startTime: number;
     endTime: number;
@@ -275,6 +378,7 @@ export function matchRecitedVersesFromAsr(
         verseKey: ayah.verseKey,
         surahNumber: ayah.surahNumber,
         ayahNumber: ayah.ayahNumber,
+        pageNumber: ayah.pageNumber,
         text: ayah.text,
         startTime: activeAsrWords[0].start,
         endTime: activeAsrWords[activeAsrWords.length - 1].end,
@@ -346,6 +450,7 @@ export function matchRecitedVersesFromAsr(
         verseKey: ayah.verseKey,
         surahNumber: ayah.surahNumber,
         ayahNumber: ayah.ayahNumber,
+        pageNumber: ayah.pageNumber,
         text: ayah.text,
         startTime: verseAsr[0].start,
         endTime: verseAsr[verseAsr.length - 1].end,
@@ -366,6 +471,7 @@ export function matchRecitedVersesFromAsr(
       verseKey: v.verseKey,
       surahNumber: v.surahNumber,
       ayahNumber: v.ayahNumber,
+      pageNumber: v.pageNumber,
       startMs: Math.max(0, Math.round(startSec * 1000)),
       endMs: Math.max(1, Math.round(endSec * 1000)),
       text: v.text,

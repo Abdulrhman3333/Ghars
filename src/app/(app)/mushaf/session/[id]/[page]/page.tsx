@@ -25,22 +25,39 @@ export default async function SessionMushafPage({
     .eq('id', id)
     .single();
   if (!session) notFound();
-  // participants open this view; an accepted viewer on the reciter's list may too (read-only)
+
+  const { data: peerReviews } = await supabase
+    .from('session_peer_reviews')
+    .select('id, requester_id, reviewer_id, status')
+    .eq('session_id', id);
+
+  const myPendingPeerReview = (peerReviews ?? []).find(
+    (pr) => pr.reviewer_id === me.id && pr.status === 'pending',
+  );
+  const isPeerParticipant = (peerReviews ?? []).some(
+    (pr) => pr.reviewer_id === me.id || pr.requester_id === me.id,
+  );
+
+  // participants open this view; an accepted viewer on the reciter's list or a peer reviewer may too
   const viewer =
     session.listener_id !== me.id &&
     session.reciter_id !== me.id &&
+    !isPeerParticipant &&
     (await isAcceptedViewer(supabase, session.reciter_id, me.id));
-  if (!viewer && session.listener_id !== me.id && session.reciter_id !== me.id) notFound();
+  if (!viewer && !isPeerParticipant && session.listener_id !== me.id && session.reciter_id !== me.id) {
+    notFound();
+  }
 
   const loaded = await loadMushafPage(page);
   if (!loaded) notFound();
 
   const sessionFlow = (session.session_flow ?? 'teacher_marks') as 'teacher_marks' | 'reciter_review';
-  // only the listener can mark, while a teacher_marks session is draft OR while a reciter_review session is in teacher_review
+  // the primary listener can mark while draft/teacher_review, OR an active peer reviewer can mark while their review is pending
   const editable =
-    session.listener_id === me.id &&
-    ((sessionFlow === 'teacher_marks' && session.state === 'draft') ||
-      (sessionFlow === 'reciter_review' && session.state === 'teacher_review'));
+    (session.listener_id === me.id &&
+      ((sessionFlow === 'teacher_marks' && session.state === 'draft') ||
+        (sessionFlow === 'reciter_review' && session.state === 'teacher_review'))) ||
+    !!myPendingPeerReview;
 
   const lines = buildPageModel(loaded.input);
   const initialMarks = await loadMarks(

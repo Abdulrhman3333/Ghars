@@ -48,7 +48,11 @@ export async function updateSession(request: NextRequest) {
   }
 
   const { pathname } = request.nextUrl;
-  const isPublic = PUBLIC_PATHS.has(pathname) || pathname.startsWith('/auth/');
+  const isPublicMushaf = /^\/mushaf\/(\d+)$/.test(pathname);
+  const isPublic =
+    PUBLIC_PATHS.has(pathname) ||
+    pathname.startsWith('/auth/') ||
+    isPublicMushaf;
 
   if (!signedIn && !isPublic) {
     const url = request.nextUrl.clone();

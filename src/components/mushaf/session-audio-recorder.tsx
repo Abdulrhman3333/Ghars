@@ -9,6 +9,7 @@ export type DetectedSegment = {
   verseKey: string;
   startMs: number;
   endMs: number;
+  pageNumber?: number;
   text?: string;
   matchScore?: number;
 };
@@ -313,6 +314,8 @@ export function SessionAudioRecorder({
         return;
       }
       const data = (await res.json()) as {
+        page?: number;
+        detectedStartPage?: number;
         transcript?: string;
         segments?: DetectedSegment[];
       };
@@ -325,6 +328,16 @@ export function SessionAudioRecorder({
         setSegments(data.segments);
         broadcastLiveSegments(localUrl, data.segments);
         setMessage(ar.sessions.audio.segmentedSuccess);
+        const targetPage =
+          data.detectedStartPage ?? data.segments[0]?.pageNumber ?? data.page ?? effectivePage;
+        if (
+          targetPage >= 1 &&
+          targetPage <= 604 &&
+          targetPage !== effectivePage &&
+          sessionId !== 'quick-mushaf'
+        ) {
+          router.push(`/mushaf/session/${sessionId}/${targetPage}`);
+        }
       } else {
         setMessage(ar.sessions.audio.segmentFailed);
       }

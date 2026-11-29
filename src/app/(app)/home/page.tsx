@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import ar from '@/messages/ar.json';
+import { DEFAULT_MUSHAF_PAGE } from '@/lib/config';
 import { getCurrentProfile } from '@/lib/auth';
 import { createClient } from '@/lib/supabase/server';
 
@@ -22,7 +23,7 @@ export default async function HomePage() {
   const isCertified = (passedCount ?? 0) > 0;
 
   const active: Card[] = [
-    { ...ar.home.mushaf, href: '/mushaf/1' },
+    { ...ar.home.mushaf, href: `/mushaf/${DEFAULT_MUSHAF_PAGE}` },
     { ...ar.home.sessions, href: '/sessions' },
     { ...ar.home.settings, href: '/profile' },
   ];
