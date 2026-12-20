@@ -1193,6 +1193,31 @@ begin
   perform pg_temp.as_postgres();
 end $$;
 
+-- Suggestions are collected privately in the admin inbox.
+do $$
+begin
+  perform pg_temp.as_anon();
+  perform pg_temp.expect_fail('insert into public.suggestions (body) values (''guest'')', 'guest cannot submit suggestions');
+  perform pg_temp.expect_fail('select body from public.suggestions', 'guest cannot read suggestions');
+
+  perform pg_temp.act('S');
+  insert into public.suggestions (body) values ('إضافة خيار جديد للمصحف');
+  perform pg_temp.ok_if(not exists (select from public.suggestions), 'sender cannot read inbox');
+  perform pg_temp.expect_fail('insert into public.suggestions (body) values (E'' \n\t '')', 'blank suggestion rejected');
+  perform pg_temp.expect_fail('insert into public.suggestions (body) values (repeat(''a'', 2001))', 'oversized suggestion rejected');
+  perform pg_temp.expect_fail(
+    format('insert into public.suggestions (author_id, body) values (%L, ''test'')', pg_temp.f('A')),
+    'sender cannot override suggestion author');
+
+  perform pg_temp.act('E');
+  perform pg_temp.ok_if(not exists (select from public.suggestions), 'corrector cannot read inbox');
+  perform pg_temp.act('A');
+  perform pg_temp.ok_if(exists (
+    select from public.suggestions where author_id = pg_temp.f('S') and body = 'إضافة خيار جديد للمصحف'
+  ), 'admin sees suggestion attributed to its sender');
+  perform pg_temp.as_postgres();
+end $$;
+
 rollback;
 
 select 'DB TESTS PASSED (all changes rolled back)' as result;

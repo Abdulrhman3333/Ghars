@@ -7,6 +7,7 @@ import { ProfileForm } from './profile-form';
 import { CopyCode } from './copy-code';
 import { AppearanceSection } from './appearance';
 import { ToolbarCustomization } from './toolbar-customization';
+import { SuggestionForm } from './suggestion-form';
 import { formatArabicDate, toArabicDigits } from '@/lib/utils';
 
 export default async function ProfilePage() {
@@ -57,6 +58,8 @@ export default async function ProfilePage() {
       <section className="card">
         <ProfileForm profile={profile} />
       </section>
+
+      <SuggestionForm />
     </div>
   );
 }
