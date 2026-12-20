@@ -142,6 +142,9 @@ async function main() {
 
   mkdirSync(outDir, { recursive: true });
   writeFileSync(outFile, L.join('\n'), 'utf8');
+  const pages = Array.from({length:114},()=>[]);
+  for (const v of verses.values()) pages[v.chapter_id-1][v.verse_number-1]=v.page;
+  writeFileSync(new URL('../src/lib/mushaf/verse-pages.json',import.meta.url),JSON.stringify(pages)+'\n');
   console.log(`DONE → ${outFile}`);
   console.log(`chapters=${chapters.length} verses=${verses.size} words=${words.length}`);
 }

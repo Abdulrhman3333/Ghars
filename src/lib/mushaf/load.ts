@@ -4,7 +4,13 @@ import { createStaticClient } from '@/lib/supabase/static';
 import type { ChapterMeta, PageInput, PageWord, VerseMeta } from './model';
 
 export type ErrorType = { id: number; code: string; name_ar: string; color_hex: string };
-export type ErrorSubtype = { id: number; error_type_id: number; code: string; name_ar: string; is_quick: boolean };
+export type ErrorSubtype = {
+  id: number;
+  error_type_id: number;
+  code: string;
+  name_ar: string;
+  is_quick: boolean;
+};
 
 export type LoadedPage = {
   input: PageInput;
@@ -28,7 +34,11 @@ async function fetchMushafPage(page: number): Promise<LoadedPage | null> {
     .from('quran_words')
     .select(WORD_COLUMNS)
     .eq('page', page);
-  if (wordsError || !rawWords?.length) return null;
+  if (wordsError) {
+    console.error(`[mushaf] Failed to load Quran words for page ${page}:`, wordsError);
+    throw new Error('Unable to load Quran page data');
+  }
+  if (!rawWords?.length) return null;
 
   const words = [...(rawWords as PageWord[])].sort((a, b) => {
     const [ca, va] = a.verse_key.split(':').map(Number);
@@ -103,10 +113,15 @@ async function fetchMushafPage(page: number): Promise<LoadedPage | null> {
   };
 }
 
-const cached = unstable_cache(fetchMushafPage, ['mushaf-page'], {
-  // revalidated daily: the Quran snapshot never changes; taxonomy changes appear within a day
-  revalidate: 86_400,
-});
+// Keep local Docker and hosted Supabase snapshots in separate cache entries.
+const cached = unstable_cache(
+  fetchMushafPage,
+  ['mushaf-page-v32', process.env.NEXT_PUBLIC_SUPABASE_URL ?? 'missing-supabase-url'],
+  {
+    // revalidated daily: the Quran snapshot never changes; taxonomy changes appear within a day
+    revalidate: 86_400,
+  },
+);
 
 export function loadMushafPage(page: number): Promise<LoadedPage | null> {
   return cached(page);

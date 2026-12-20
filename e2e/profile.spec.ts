@@ -26,10 +26,13 @@ test('saving the profile keeps the same name and shows the confirmation', async 
   await expect(page.getByText('تم حفظ التغييرات.')).toBeVisible();
 });
 
-test('adding an unknown auto-accept code shows the not-found message', async ({ page }) => {
+test('an unknown contact code shows an error', async ({page}) => {
   await login(page, accounts.student);
-  await page.goto('/profile');
-  await page.locator('input#code').fill('000000');
-  await page.getByRole('button', { name: 'إضافة' }).click();
-  await expect(page.getByText('تعذّر العثور على مستخدم بهذا الرمز.')).toBeVisible();
+  await page.goto('/people');
+  await page.getByRole('button',{name:/إضافة مستخدم/}).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('[name=code]').fill('000000');
+  await dialog.locator('[name=name]').fill('اختبار');
+  await dialog.getByRole('button',{name:'حفظ',exact:true}).click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
 });

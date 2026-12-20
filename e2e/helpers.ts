@@ -34,5 +34,5 @@ export async function login(page: Page, account: { email: string; password: stri
   await page.fill('#email', account.email);
   await page.fill('#password', account.password);
   await page.getByRole('button', { name: 'دخول' }).click();
-  await page.waitForURL('**/home');
+  await page.waitForURL(/\/mushaf\/\d+$/);
 }

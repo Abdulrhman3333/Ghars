@@ -36,7 +36,7 @@ export async function register(_prev: ActionState, formData: FormData): Promise<
     email: v.email,
     password: v.password,
     options: {
-      emailRedirectTo: `${origin}/auth/confirm?next=/home`,
+      emailRedirectTo: `${origin}/auth/confirm?next=/`,
     },
   });
 
@@ -46,21 +46,9 @@ export async function register(_prev: ActionState, formData: FormData): Promise<
     return { error: alreadyRegistered ? ar.auth.emailExists : ar.auth.genericError };
   }
 
-  // The normal signup response includes a session. If the project still requires
-  // email confirmation, try signing in once more so local and hosted settings
-  // behave consistently.
-  if (!data.session) {
-    const { error: loginError } = await supabase.auth.signInWithPassword({
-      email: v.email,
-      password: v.password,
-    });
-    if (loginError) {
-      console.error('Registration created an account but automatic sign-in failed', loginError);
-      return { error: ar.auth.genericError };
-    }
-  }
+  if (!data.session) return { success: ar.auth.checkInbox };
 
-  redirect('/home');
+  redirect('/');
 }
 
 export async function login(_prev: ActionState, formData: FormData): Promise<ActionState> {
@@ -77,7 +65,7 @@ export async function login(_prev: ActionState, formData: FormData): Promise<Act
   if (error) {
     return { error: ar.auth.invalidCredentials };
   }
-  redirect('/home');
+  redirect('/');
 }
 
 export async function logout() {
@@ -86,10 +74,7 @@ export async function logout() {
   redirect('/login');
 }
 
-export async function requestPasswordReset(
-  _prev: ActionState,
-  formData: FormData,
-): Promise<ActionState> {
+export async function requestPasswordReset(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const parsed = forgotSchema.safeParse({ email: field(formData, 'email') });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? ar.common.unexpected };
@@ -118,5 +103,5 @@ export async function resetPassword(_prev: ActionState, formData: FormData): Pro
   if (error) {
     return { error: ar.auth.linkInvalid };
   }
-  redirect('/home');
+  redirect('/');
 }

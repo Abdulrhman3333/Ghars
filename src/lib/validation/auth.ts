@@ -25,7 +25,7 @@ const password = z
   .min(PASSWORD_MIN_LENGTH, e.passwordShort)
   .max(72, e.passwordLong);
 
-const preferredContact = z.enum(CONTACT_METHODS, { errorMap: () => ({ message: e.contactInvalid }) });
+const preferredContact = z.enum(CONTACT_METHODS, { error: e.contactInvalid });
 export const registerSchema = z
   .object({
     email,

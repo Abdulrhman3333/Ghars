@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "ghars-pwa";
-const CACHE_NAME = `${CACHE_PREFIX}-v2`;
+const CACHE_NAME = `${CACHE_PREFIX}-v4`;
 const FONT_CACHE_NAME = `${CACHE_PREFIX}-fonts-v1`;
 const OFFLINE_URL = "/offline.html";
 
@@ -59,34 +59,14 @@ self.addEventListener("fetch", (event) => {
 
   if (url.origin !== self.location.origin) return;
 
+  // Never persist authenticated HTML, API responses or React Server Components.
   if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(async () => {
-          const cached = await caches.match(request);
-          return cached || caches.match(OFFLINE_URL);
-        }),
-    );
+    event.respondWith(fetch(request).catch(() => caches.match(OFFLINE_URL)));
     return;
   }
-
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request).then((response) => {
-        if (response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-        }
-        return response;
-      });
-    }),
-  );
+  if (![OFFLINE_URL, "/manifest.webmanifest", "/icons/icon.svg"].includes(url.pathname)
+      || url.search) return;
+  event.respondWith(caches.open(CACHE_NAME).then(async cache =>
+    (await cache.match(request)) || fetch(request)
+  ));
 });

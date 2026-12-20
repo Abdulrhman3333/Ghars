@@ -10,6 +10,7 @@ type SessionRow = {
   id: string;
   state: 'draft' | 'awaiting_reciter_approval' | 'accepted' | 'rejected';
   session_date: string;
+  start_page: number | null;
 };
 
 export default async function WatchHomePage({ params }: { params: Promise<{ code: string }> }) {
@@ -26,9 +27,10 @@ export default async function WatchHomePage({ params }: { params: Promise<{ code
   // RLS determines what rows come back, but this check is the explicit gate for the UI
   if (!(await isAcceptedViewer(supabase, owner, me.id))) notFound();
 
+  const showErrors = await isAcceptedViewer(supabase, owner, me.id, true);
   const { data } = await supabase
     .from('mushaf_sessions')
-    .select('id, state, session_date')
+    .select('id, state, session_date, start_page')
     .eq('reciter_id', owner)
     .order('session_date', { ascending: false })
     .limit(100)
@@ -47,13 +49,13 @@ export default async function WatchHomePage({ params }: { params: Promise<{ code
         <p className="text-sm text-ink/70">{ar.watch.readonlyHint}</p>
       </header>
 
-      <section className="card flex flex-wrap items-center justify-between gap-3 p-4">
+      {showErrors && <section className="card flex flex-wrap items-center justify-between gap-3 p-4">
         <div className="space-y-1">
           <h2 className="font-bold text-gold-dark">{ar.watch.mushaf}</h2>
           <p className="text-sm text-ink/70">{ar.watch.mushafHint}</p>
         </div>
-        <Link href={`/watch/${code}/1`} className="btn-primary text-sm">{ar.watch.open}</Link>
-      </section>
+        <Link href={`/watch/${code}/582`} className="btn-primary text-sm">{ar.watch.open}</Link>
+      </section>}
 
       <section className="space-y-3">
         <h2 className="text-lg font-bold text-ink/80">{ar.watch.sessionsTitle}</h2>
@@ -70,8 +72,8 @@ export default async function WatchHomePage({ params }: { params: Promise<{ code
                   <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${tone(s.state)}`}>
                     {ar.sessions.states[s.state]}
                   </span>
-                  <Link href={`/mushaf/session/${s.id}/review`} className="text-sm font-bold text-amber-brand hover:underline">
-                    {ar.sessions.reviewTitle}
+                  <Link href={`/mushaf/session/${s.id}/${s.start_page || 1}`} className="text-sm font-bold text-amber-brand hover:underline">
+                    {ar.watch.open}
                   </Link>
                 </span>
               </li>

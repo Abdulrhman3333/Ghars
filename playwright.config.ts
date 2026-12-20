@@ -5,6 +5,7 @@ loadTestEnv();
 
 export default defineConfig({
   testDir: './e2e',
+  globalSetup: './e2e/local-target.ts',
   // the flows share accounts and sessions, so they run one at a time
   workers: 1,
   fullyParallel: false,

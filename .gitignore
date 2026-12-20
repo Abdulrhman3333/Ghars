@@ -1,5 +1,6 @@
 node_modules/
 .next/
+.next-dev/
 .env
 .env.*
 !.env.example
@@ -11,3 +12,5 @@ tsconfig.tsbuildinfo
 verses_segmentation/.venv/
 verses_segmentation/output_verses/
 verses_segmentation/*.wav
+
+/ghars-before-refactor-*.zip

@@ -8,9 +8,9 @@ test('an administrator can open the admin dashboard', async ({ page }) => {
   await expect(page.getByRole('link', { name: /المستخدمون والأدوار/ })).toBeVisible();
 });
 
-test('a learner gets a not-found page for admin and committee pages', async ({ page }) => {
+test('a learner gets a not-found page for admin pages', async ({ page }) => {
   await login(page, accounts.student);
-  for (const path of ['/admin', '/admin/users', '/committee']) {
+  for (const path of ['/admin', '/admin/users']) {
     const response = await page.goto(path);
     expect(response?.status(), path).toBe(404);
   }

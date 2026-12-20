@@ -1,8 +1,9 @@
 import { test, expect } from '@playwright/test';
+import ar from '../src/messages/ar.json';
 import { accounts, login } from './helpers';
 
-// talqeen (red) — the first error type in the toolbar
-const RED = 'rgb(239, 68, 68)';
+// talqeen (red)
+const RED = 'rgb(201, 35, 50)';
 
 test('the Mushaf page renders its lines with the Quran text', async ({ page }) => {
   await login(page, accounts.student);
@@ -13,7 +14,7 @@ test('the Mushaf page renders its lines with the Quran text', async ({ page }) =
   await expect(page.locator('.qw[data-loc="2:1:1"]')).toBeVisible();
 });
 
-test('a tapped word opens the letter popup and a long-press marks the whole word', async ({ page }) => {
+test('long press marks a word and tap opens individual letters', async ({ page }) => {
   await login(page, accounts.student);
   await page.goto('/mushaf/2');
   await expect(page.locator('.mline').first()).toBeVisible({ timeout: 60_000 });
@@ -22,34 +23,28 @@ test('a tapped word opens the letter popup and a long-press marks the whole word
   const location = await word.getAttribute('data-loc');
   expect(location).toMatch(/^\d+:\d+:\d+$/);
 
-  // Single tap opens the letter popup modal
+  await expect(page.locator('.reader-dock')).toHaveCount(0);
+  await page.locator('.mark-tools [data-tool="talqeen"]').click();
+  const saved=page.waitForResponse(r=>r.request().method()==='POST' && r.ok());
+  await word.click({delay:520});
+  await saved;
+  await expect(word).toHaveCSS('color', RED);
   await word.click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByText(location!)).toBeVisible();
-  await dialog.getByRole('button', { name: 'إغلاق' }).click();
+  await dialog.getByRole('button', { name: ar.mushaf.close }).click();
   await expect(dialog).toBeHidden();
 
-  // Long-press (~450ms) marks the whole word directly
-  await word.dispatchEvent('pointerdown');
-  await page.waitForTimeout(450);
-  await word.dispatchEvent('pointerup');
-  await expect(page.locator(`.qw[data-loc="${location}"]`)).toHaveCSS('color', RED);
-
   // Save marks to personal Mushaf notebook
-  await page.getByRole('button', { name: /حفظ العلامات/ }).click();
-  await expect(page.getByText('تم حفظ العلامات في حسابك.')).toBeVisible();
+  await expect(page.getByText(ar.mushaf.saveFailed)).toHaveCount(0);
 
   await page.reload();
   await expect(page.locator(`.qw[data-loc="${location}"]`)).toHaveCSS('color', RED, { timeout: 60_000 });
 
-  // Long-pressing the same word again removes the whole-word mark
+  await page.locator('.mark-tools [data-tool="talqeen"]').click();
   const reloadedWord = page.locator(`.qw[data-loc="${location}"]`);
-  await reloadedWord.dispatchEvent('pointerdown');
-  await page.waitForTimeout(450);
-  await reloadedWord.dispatchEvent('pointerup');
+  await reloadedWord.click({delay:520});
   await expect(reloadedWord).not.toHaveCSS('color', RED);
-  await page.getByRole('button', { name: /حفظ العلامات/ }).click();
 });
 
 test('the Bismillah words of al-Fatihah cannot be marked', async ({ page }) => {
@@ -68,4 +63,19 @@ test('navigating to the next page loads a different page', async ({ page }) => {
   await expect(page.locator('.mline').first()).toBeVisible({ timeout: 60_000 });
   await page.getByRole('button', { name: 'التالية ‹' }).click();
   await page.waitForURL('**/mushaf/4');
+});
+
+test('guest can jump to an Arabic page number, resume and cannot record', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForURL('**/mushaf/582');
+  await page.getByLabel(ar.flow.jump, { exact:true }).click();
+  await page.getByText(ar.flow.page, { exact: true }).first().click();
+  await page.getByPlaceholder(ar.flow.page).fill('٥٨٤');
+  await page.waitForURL('**/mushaf/584');
+  await expect.poll(() => page.evaluate(() => document.cookie)).toContain('ghars-page-guest=584');
+  await page.goto('/');
+  await page.waitForURL('**/mushaf/584');
+  await page.getByLabel(ar.mushaf.settings).click();
+  await page.getByText(ar.mushaf.guestSend, { exact: true }).click();
+  await expect(page.getByText(ar.nav.guestBlockedTitle)).toBeVisible();
 });

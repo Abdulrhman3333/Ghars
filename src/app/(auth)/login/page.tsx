@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useActionState } from 'react';
+import { useActionState, useState } from 'react';
 import ar from '@/messages/ar.json';
 import { login } from '@/lib/actions/auth';
 import { FormMessage } from '@/components/form-feedback';
@@ -12,18 +12,21 @@ const initial: ActionState = {};
 export default function LoginPage() {
   const [state, action, pending] = useActionState(login, initial);
 
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+
   return (
     <form action={action} className="space-y-4">
       <h1 className="text-xl font-bold text-gold-dark">{ar.auth.loginTitle}</h1>
 
       <div>
         <label htmlFor="email" className="field-label">{ar.auth.email}</label>
-        <input id="email" name="email" type="email" dir="ltr" autoComplete="email" required className="field-input" />
+        <input id="email" name="email" value={email} onChange={event => setEmail(event.currentTarget.value)} type="email" dir="ltr" autoComplete="email" required className="field-input" />
       </div>
 
       <div>
         <label htmlFor="password" className="field-label">{ar.auth.password}</label>
-        <input id="password" name="password" type="password" dir="ltr" autoComplete="current-password" required className="field-input" />
+        <input id="password" name="password" value={password} onChange={event => setPassword(event.currentTarget.value)} type="password" dir="ltr" autoComplete="current-password" required className="field-input" />
       </div>
 
       <FormMessage error={state.error} />

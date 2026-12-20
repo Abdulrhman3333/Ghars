@@ -274,8 +274,13 @@ function verseSegmentScore(
 }
 
 /**
- * Matches ASR words with timestamps against the candidate verses on the visited Mushaf page(s)
- * and finds the exact verse where the user started and stopped reciting, regardless of position on the page.
+ * ANTI-HALLUCINATION SEQUENTIAL VERSE ALIGNMENT:
+ * Matches ASR words with timestamps against the candidate verses on the visited Mushaf page(s).
+ * - Locks onto the starting verse where the user begins reciting.
+ * - Advances sequentially verse-by-verse (`vCursor -> vCursor + 1`).
+ * - Forbids jumping to a distant verse on a single misheard/hallucinated word (e.g. jumping from
+ *   80:1 «عبس وتولى» to 80:21 «أماته فأقبره»), requiring a 3-consecutive-word high-confidence anchor
+ *   for any non-sequential jump.
  */
 export function matchRecitedVersesFromAsr(
   asrWords: AsrWord[],
@@ -295,72 +300,129 @@ export function matchRecitedVersesFromAsr(
   const recitedNormWords = asrWords.map((w) => w.norm);
   const basmalaWords = ['بسم', 'الله', 'الرحمن', 'الرحيم'];
   const istiadhaWords = ['اعوذ', 'بالله', 'من', 'الشيطان', 'الرجيم'];
+  const hasFatiha1 = ayahEntries.some((a) => a.surahNumber === 1 && a.ayahNumber === 1);
+  const prefixes = hasFatiha1 ? [istiadhaWords] : [istiadhaWords, basmalaWords];
 
   let startWordOffset = 0;
-  for (const prefix of [istiadhaWords, basmalaWords]) {
-    if (recitedNormWords.length - startWordOffset > prefix.length) {
+  for (const prefix of prefixes) {
+    if (recitedNormWords.length - startWordOffset >= prefix.length) {
       const candidate = recitedNormWords
         .slice(startWordOffset, startWordOffset + prefix.length)
         .join(' ');
-      if (similarityRatio(candidate, prefix.join(' ')) >= 75) {
+      if (similarityRatio(candidate, prefix.join(' ')) >= 74) {
         startWordOffset += prefix.length;
       }
     }
   }
 
-  let activeAsrWords = asrWords.slice(startWordOffset);
-  let activeNormWords = activeAsrWords.map((w) => w.norm);
-  if (activeAsrWords.length === 0) return [];
+  const activeAsrWords = asrWords.slice(startWordOffset);
+  const spokenNorms = activeAsrWords.map((w) => w.norm);
+  const nSpoken = activeAsrWords.length;
+  if (nSpoken === 0) return [];
 
-  const nAyahs = ayahEntries.length;
-  let bestScore = -1;
-  let bestSpan: [number, number] = [0, 0];
-  let bestLeadTrim = 0;
+  function bestConsumeForAyah(
+    wStart: number,
+    ayah: (typeof ayahEntries)[number],
+  ): { score: number; wEnd: number } {
+    const targetWords = ayah.normWords;
+    const targetStr = ayah.normText;
+    const nT = targetWords.length;
+    if (nT === 0 || wStart >= nSpoken) return { score: 0, wEnd: wStart };
 
-  const maxLeadTrim = activeAsrWords.length >= 4 ? 1 : 0;
-  for (let leadTrim = 0; leadTrim <= maxLeadTrim; leadTrim++) {
-    const subNormWords = activeNormWords.slice(leadTrim);
-    if (subNormWords.length === 0) continue;
-    const subFullStr = subNormWords.join(' ');
+    const minTake = Math.max(1, Math.floor(nT * 0.5));
+    const maxTake = Math.min(nSpoken - wStart, Math.max(nT + 3, Math.ceil(nT * 1.6)));
+    if (maxTake < 1) return { score: 0, wEnd: wStart };
 
-    for (let i = 0; i < nAyahs; i++) {
-      const concatWords: string[] = [];
-      for (let j = i; j < nAyahs; j++) {
-        concatWords.push(...ayahEntries[j].normWords);
-        const candidateStr = concatWords.join(' ');
-        const sim = similarityRatio(subFullStr, candidateStr);
-        const firstWSim = concatWords.length > 0 ? similarityRatio(subNormWords[0], concatWords[0]) : 0;
-        const lastWSim =
-          concatWords.length > 0
-            ? similarityRatio(subNormWords[subNormWords.length - 1], concatWords[concatWords.length - 1])
-            : 0;
-        const lenRatio =
-          Math.min(subNormWords.length, concatWords.length) /
-          Math.max(1, Math.max(subNormWords.length, concatWords.length));
-        const score =
-          sim * 0.72 +
-          firstWSim * 0.1 +
-          lastWSim * 0.06 +
-          lenRatio * 100 * 0.12 -
-          leadTrim * 2.5;
+    let bestStructural = -1e9;
+    let bestEnd = wStart + 1;
 
-        if (score > bestScore) {
-          bestScore = score;
-          bestSpan = [i, j];
-          bestLeadTrim = leadTrim;
-        }
-        if (concatWords.length > subNormWords.length * 2.2 + 6) break;
+    for (let take = minTake; take <= maxTake; take++) {
+      const wEnd = wStart + take;
+      const segWords = spokenNorms.slice(wStart, wEnd);
+      const segStr = segWords.join(' ');
+      const s = verseSegmentScore(
+        segWords,
+        segStr,
+        targetWords,
+        targetStr,
+        activeAsrWords,
+        wEnd,
+        wEnd === nSpoken,
+      );
+      if (s > bestStructural) {
+        bestStructural = s;
+        bestEnd = wEnd;
+      }
+    }
+
+    const chosenWords = spokenNorms.slice(wStart, bestEnd);
+    const chosenStr = chosenWords.join(' ');
+    const lexicalSim = similarityRatio(chosenStr, targetStr);
+    const firstWordSim =
+      chosenWords.length > 0 && targetWords.length > 0
+        ? similarityRatio(chosenWords[0], targetWords[0])
+        : 0;
+    const lastWordSim =
+      chosenWords.length > 0 && targetWords.length > 0
+        ? similarityRatio(chosenWords[chosenWords.length - 1], targetWords[targetWords.length - 1])
+        : 0;
+
+    // Require genuine lexical overlap with the target verse, not just pause bonus
+    const combined =
+      0.68 * lexicalSim +
+      0.16 * firstWordSim +
+      0.16 * lastWordSim -
+      Math.abs(chosenWords.length - nT) * 7.5;
+    return {
+      score: Math.max(0, Math.min(100, Math.max(lexicalSim * 0.92, combined))),
+      wEnd: bestEnd,
+    };
+  }
+
+  function hasStrongAnchorForJump(
+    wStart: number,
+    ayah: (typeof ayahEntries)[number],
+  ): boolean {
+    const tWords = ayah.normWords;
+    const rem = nSpoken - wStart;
+    if (tWords.length >= 3) {
+      if (rem < 3) return false;
+      const s0 = similarityRatio(spokenNorms[wStart], tWords[0]);
+      const s1 = similarityRatio(spokenNorms[wStart + 1], tWords[1]);
+      const s2 = similarityRatio(spokenNorms[wStart + 2], tWords[2]);
+      return Math.min(s0, s1, s2) >= 78 && (s0 + s1 + s2) / 3 >= 85;
+    }
+    if (tWords.length === 2) {
+      if (rem < 2) return false;
+      const s0 = similarityRatio(spokenNorms[wStart], tWords[0]);
+      const s1 = similarityRatio(spokenNorms[wStart + 1], tWords[1]);
+      return s0 >= 88 && s1 >= 88;
+    }
+    return false;
+  }
+
+  // Step 1: Find the initial starting verse (`vCursor`) at the beginning of the recording
+  // Allow skipping at most 1 leading noise word (e.g. mic click hallucination)
+  let bestInitScore = -1;
+  let vCursor = -1;
+  let wCursor = 0;
+  const maxLeadSkip = nSpoken >= 3 ? 1 : 0;
+
+  for (let wTry = 0; wTry <= maxLeadSkip; wTry++) {
+    for (let idx = 0; idx < ayahEntries.length; idx++) {
+      const { score } = bestConsumeForAyah(wTry, ayahEntries[idx]);
+      const adj = score - wTry * 4.0;
+      if (adj > bestInitScore) {
+        bestInitScore = adj;
+        vCursor = idx;
+        wCursor = wTry;
       }
     }
   }
 
-  activeAsrWords = activeAsrWords.slice(bestLeadTrim);
-  activeNormWords = activeAsrWords.map((w) => w.norm);
-  const selectedAyahs = ayahEntries.slice(bestSpan[0], bestSpan[1] + 1);
-  const nW = activeAsrWords.length;
-  const nV = selectedAyahs.length;
+  if (vCursor < 0 || bestInitScore < 58) return [];
 
-  let rawVerses: Array<{
+  const rawVerses: Array<{
     verseKey: string;
     surahNumber: number;
     ayahNumber: number;
@@ -371,93 +433,65 @@ export function matchRecitedVersesFromAsr(
     matchScore: number;
   }> = [];
 
-  if (nV === 1) {
-    const ayah = selectedAyahs[0];
-    rawVerses = [
-      {
-        verseKey: ayah.verseKey,
-        surahNumber: ayah.surahNumber,
-        ayahNumber: ayah.ayahNumber,
-        pageNumber: ayah.pageNumber,
-        text: ayah.text,
-        startTime: activeAsrWords[0].start,
-        endTime: activeAsrWords[activeAsrWords.length - 1].end,
-        matchScore: Number(bestScore.toFixed(1)),
-      },
-    ];
-  } else {
-    const dp: number[][] = Array.from({ length: nV }, () => new Array(nW + 1).fill(-1e9));
-    const backtrack: number[][] = Array.from({ length: nV }, () => new Array(nW + 1).fill(0));
+  // Step 2: Walk through the spoken words sequentially verse by verse
+  while (wCursor < nSpoken && vCursor < ayahEntries.length) {
+    const currAyah = ayahEntries[vCursor];
+    const { score: scoreCurr, wEnd: wEndCurr } = bestConsumeForAyah(wCursor, currAyah);
 
-    for (let wEnd = 1; wEnd <= nW - (nV - 1); wEnd++) {
-      const segWords = activeNormWords.slice(0, wEnd);
-      dp[0][wEnd] = verseSegmentScore(
-        segWords,
-        segWords.join(' '),
-        selectedAyahs[0].normWords,
-        selectedAyahs[0].normText,
-        activeAsrWords,
-        wEnd,
-        false,
-      );
+    if (scoreCurr >= 60 && wEndCurr > wCursor) {
+      const verseAsr = activeAsrWords.slice(wCursor, wEndCurr);
+      const segNorm = verseAsr.map((w) => w.norm).join(' ');
+      const rawSim = similarityRatio(segNorm, currAyah.normText);
+      rawVerses.push({
+        verseKey: currAyah.verseKey,
+        surahNumber: currAyah.surahNumber,
+        ayahNumber: currAyah.ayahNumber,
+        pageNumber: currAyah.pageNumber,
+        text: currAyah.text,
+        startTime: verseAsr[0].start,
+        endTime: verseAsr[verseAsr.length - 1].end,
+        matchScore: Number(Math.max(rawSim, scoreCurr).toFixed(1)),
+      });
+      wCursor = wEndCurr;
+      vCursor += 1;
+      continue;
     }
 
-    for (let v = 1; v < nV; v++) {
-      const wMin = v + 1;
-      const wMax = nW - (nV - 1 - v);
-      for (let wEnd = wMin; wEnd <= wMax; wEnd++) {
-        if (v === nV - 1 && wEnd !== nW) continue;
-        for (let wPrev = v; wPrev < wEnd; wPrev++) {
-          if (dp[v - 1][wPrev] <= -1e8) continue;
-          const segWords = activeNormWords.slice(wPrev, wEnd);
-          const s = verseSegmentScore(
-            segWords,
-            segWords.join(' '),
-            selectedAyahs[v].normWords,
-            selectedAyahs[v].normText,
-            activeAsrWords,
-            wEnd,
-            v === nV - 1,
-          );
-          const total = dp[v - 1][wPrev] + s;
-          if (total > dp[v][wEnd]) {
-            dp[v][wEnd] = total;
-            backtrack[v][wEnd] = wPrev;
-          }
+    // Check if skipping 1 noise/stumble word lets us match the immediate expected `currAyah`
+    if (wCursor + 1 < nSpoken) {
+      const { score: scoreSkip1, wEnd: wEndSkip1 } = bestConsumeForAyah(wCursor + 1, currAyah);
+      if (scoreSkip1 >= 68 && wEndSkip1 > wCursor + 1) {
+        wCursor += 1;
+        continue;
+      }
+    }
+
+    // Only allow a non-sequential jump to another verse if the 3-Consecutive-Word Anchor passes!
+    let jumpedIdx: number | null = null;
+    let bestJumpScore = 82;
+    for (let candIdx = 0; candIdx < ayahEntries.length; candIdx++) {
+      if (candIdx === vCursor) continue;
+      const candAyah = ayahEntries[candIdx];
+      if (hasStrongAnchorForJump(wCursor, candAyah)) {
+        const { score: scJump } = bestConsumeForAyah(wCursor, candAyah);
+        if (scJump > bestJumpScore) {
+          bestJumpScore = scJump;
+          jumpedIdx = candIdx;
         }
       }
     }
 
-    const splits: number[] = [nW];
-    let currW = nW;
-    for (let v = nV - 1; v > 0; v--) {
-      const prevW = backtrack[v][currW];
-      splits.push(prevW);
-      currW = prevW;
+    if (jumpedIdx !== null) {
+      vCursor = jumpedIdx;
+      continue;
     }
-    splits.push(0);
-    splits.reverse();
 
-    for (let v = 0; v < nV; v++) {
-      const wStart = splits[v];
-      const wEnd = splits[v + 1];
-      const verseAsr = activeAsrWords.slice(wStart, wEnd);
-      if (verseAsr.length === 0) continue;
-      const ayah = selectedAyahs[v];
-      const segNorm = verseAsr.map((w) => w.norm).join(' ');
-      const vScore = similarityRatio(segNorm, ayah.normText);
-      rawVerses.push({
-        verseKey: ayah.verseKey,
-        surahNumber: ayah.surahNumber,
-        ayahNumber: ayah.ayahNumber,
-        pageNumber: ayah.pageNumber,
-        text: ayah.text,
-        startTime: verseAsr[0].start,
-        endTime: verseAsr[verseAsr.length - 1].end,
-        matchScore: Number(vScore.toFixed(1)),
-      });
-    }
+    // Otherwise: the word at `wCursor` is a single mispronounced or hallucinated word.
+    // Do NOT jump to another verse! Discard this token and stay locked on `vCursor`.
+    wCursor += 1;
   }
+
+  if (rawVerses.length === 0) return [];
 
   const padBeforeSec = 0.08;
   const padAfterSec = 0.12;

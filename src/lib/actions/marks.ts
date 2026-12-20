@@ -38,6 +38,8 @@ const localChangeSchema = z.object({
       typeId: z.number().int().positive(),
       subtypeId: z.number().int().positive().nullable(),
       letterIndex: z.number().int().min(0).max(80).nullable(),
+      gapIndex: z.number().int().min(0).max(80).optional(),
+      note: z.string().trim().max(1000).optional(),
     })
     .nullable(),
   insertId: z.string().uuid().nullable(),
@@ -49,7 +51,7 @@ const localChangeSchema = z.object({
  * so the user's personal Mushaf notebook stays permanently saved without per-click DB round-trips.
  */
 export async function savePersonalMarks(
-  rawChanges: unknown,
+  rawChanges: unknown, owner: string,
 ): Promise<{ error?: string; savedCount?: number }> {
   const parsed = z.array(localChangeSchema).max(3000).safeParse(rawChanges);
   if (!parsed.success) return { error: ar.mushaf.saveFailed };
@@ -63,14 +65,14 @@ export async function savePersonalMarks(
   if (!user) return { error: ar.mushaf.saveFailed };
 
   const { data: me } = await supabase.from('users').select('id').eq('auth_user_id', user.id).single();
-  if (!me) return { error: ar.mushaf.saveFailed };
+  if (!me || me.id !== owner) return { error: ar.mushaf.saveFailed };
 
   const removedIds = new Set(changes.flatMap((change) => change.removeIds));
   const insertIdSet = new Set(
     changes.map((change) => change.insertId).filter((id): id is string => id !== null),
   );
   const cancelledInsertIds = new Set([...removedIds].filter((id) => insertIdSet.has(id)));
-  const dbRemoveIds = [...removedIds].filter((id) => !insertIdSet.has(id));
+  const dbRemoveIds = [...removedIds];
 
   if (dbRemoveIds.length > 0) {
     const { error: deleteError } = await supabase
@@ -90,6 +92,7 @@ export async function savePersonalMarks(
         (change.insertId === null || !cancelledInsertIds.has(change.insertId)),
     )
     .map((change) => ({
+      id: change.insertId ?? change.id,
       session_id: null,
       reciter_id: me.id,
       marker_id: me.id,
@@ -97,10 +100,14 @@ export async function savePersonalMarks(
       letter_indexes: change.insert!.letterIndex === null ? null : [change.insert!.letterIndex],
       error_type_id: change.insert!.typeId,
       subtype_id: change.insert!.subtypeId,
+      ...(change.insert!.gapIndex != null ? {
+        gap_index: change.insert!.gapIndex,
+        mark_note: change.insert!.note || null,
+      } : {}),
     }));
 
   if (inserts.length > 0) {
-    const { error: insertError } = await supabase.from('mushaf_errors').insert(inserts);
+    const { error: insertError } = await supabase.from('mushaf_errors').upsert(inserts,{onConflict:'id',ignoreDuplicates:true});
     if (insertError) return { error: ar.mushaf.saveFailed };
   }
 

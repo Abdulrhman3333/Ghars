@@ -36,20 +36,6 @@ export function AppearanceSection({ errorTypes }: { errorTypes: ErrorType[] }) {
     applyPrefs({ ...prefs, orderedTypeCodes: nextOrder });
   }
 
-  function toggleTypeVisibility(code: string) {
-    const isHidden = prefs.hiddenTypeCodes.includes(code);
-    let nextHidden: string[];
-    if (isHidden) {
-      nextHidden = prefs.hiddenTypeCodes.filter((c) => c !== code);
-    } else {
-      // Keep at least one error type visible
-      const visibleCount = prefs.orderedTypeCodes.length - prefs.hiddenTypeCodes.length;
-      if (visibleCount <= 1) return;
-      nextHidden = [...prefs.hiddenTypeCodes, code];
-    }
-    applyPrefs({ ...prefs, hiddenTypeCodes: nextHidden });
-  }
-
   function togglePtt(showPttButton: boolean) {
     applyPrefs({ ...prefs, showPttButton });
   }
@@ -86,7 +72,6 @@ export function AppearanceSection({ errorTypes }: { errorTypes: ErrorType[] }) {
           {prefs.orderedTypeCodes.map((code, idx) => {
             const type = typeByCode.get(code);
             if (!type) return null;
-            const isHidden = prefs.hiddenTypeCodes.includes(code);
             return (
               <li
                 key={code}
@@ -97,7 +82,7 @@ export function AppearanceSection({ errorTypes }: { errorTypes: ErrorType[] }) {
                     className="block h-3.5 w-3.5 rounded-full"
                     style={{ background: type.color_hex }}
                   />
-                  <span className={`text-sm font-bold ${isHidden ? 'text-ink/40 line-through' : 'text-ink'}`}>
+                  <span className="text-sm font-bold text-ink">
                     {type.code === 'harakat_errors' ? ar.mushaf.harakat : type.name_ar}
                   </span>
                 </div>
@@ -122,18 +107,6 @@ export function AppearanceSection({ errorTypes }: { errorTypes: ErrorType[] }) {
                     className="btn-secondary px-2 py-1 text-xs disabled:opacity-40"
                   >
                     ↓
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={!isHidden}
-                    onClick={() => toggleTypeVisibility(code)}
-                    className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
-                      !isHidden
-                        ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
-                        : 'border-sand bg-card text-ink/60'
-                    }`}
-                  >
-                    {!isHidden ? ar.profile.appearance.visible : ar.profile.appearance.hidden}
                   </button>
                 </div>
               </li>

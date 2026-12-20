@@ -4,10 +4,7 @@ import { requireAdmin } from '@/lib/auth';
 
 const SECTIONS = [
   { href: '/admin/users', key: 'users' },
-  { href: '/admin/common-errors', key: 'commonErrors' },
-  { href: '/admin/resources', key: 'resources' },
   { href: '/admin/taxonomy', key: 'taxonomy' },
-  { href: '/admin/exams', key: 'exams' },
 ] as const;
 
 export default async function AdminHome() {

@@ -1,552 +1,513 @@
 'use client';
 
+import { startMushafRecording, stopListening } from '@/lib/mushaf/listening';
+
+import { prepareAudio } from '@/lib/mushaf/trim-audio';
+
+import { draftStore, listSaved, type Draft } from '@/lib/mushaf/recordings';
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import ar from '@/messages/ar.json';
-import { createAndSubmitQuickRecitationSession } from '@/lib/actions/sessions';
-import { toArabicDigits } from '@/lib/utils';
+import { createAndSubmitQuickRecitationSession } from '@/lib/actions/recitation-recordings';
+import { Sheet } from '@/components/sheet';
+import { FormMessage } from '@/components/form-feedback';
+import { toAsciiDigits } from '@/lib/utils';
 import type { DetectedSegment } from './session-audio-recorder';
 
 export type QuickContactOption = {
   personId: string;
   name: string;
-  code: string;
 };
 
-type BrowserSpeechRecognition = {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((event: {
-    resultIndex: number;
-    results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
-  }) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-};
 
-async function convertBlobTo16kWav(inputBlob: Blob): Promise<Blob> {
-  const arrayBuffer = await inputBlob.arrayBuffer();
-  const AudioCtx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  const decodeCtx = new AudioCtx();
-  try {
-    const decoded = await decodeCtx.decodeAudioData(arrayBuffer);
-    const targetSr = 16000;
-    const frameCount = Math.max(1, Math.ceil(decoded.duration * targetSr));
-    const offline = new OfflineAudioContext(1, frameCount, targetSr);
-    const source = offline.createBufferSource();
-    source.buffer = decoded;
-    source.connect(offline.destination);
-    source.start(0);
-    const rendered = await offline.startRendering();
-    const samples = rendered.getChannelData(0);
-
-    const wavBuffer = new ArrayBuffer(44 + samples.length * 2);
-    const view = new DataView(wavBuffer);
-    const writeStr = (offset: number, str: string) => {
-      for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
-    };
-    writeStr(0, 'RIFF');
-    view.setUint32(4, 36 + samples.length * 2, true);
-    writeStr(8, 'WAVE');
-    writeStr(12, 'fmt ');
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, 1, true);
-    view.setUint32(24, targetSr, true);
-    view.setUint32(28, targetSr * 2, true);
-    view.setUint16(32, 2, true);
-    view.setUint16(34, 16, true);
-    writeStr(36, 'data');
-    view.setUint32(40, samples.length * 2, true);
-
-    let offset = 44;
-    for (let i = 0; i < samples.length; i++) {
-      const s = Math.max(-1, Math.min(1, samples[i]));
-      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-      offset += 2;
-    }
-    return new Blob([wavBuffer], { type: 'audio/wav' });
-  } finally {
-    await decodeCtx.close().catch(() => undefined);
-  }
-}
-
+const f = ar.flow;
 export function QuickMushafRecorder({
   currentPage,
-  isGuest = false,
-  contacts = [],
+  owner,
+  contacts,
+  onBusy,
 }: {
   currentPage: number;
-  isGuest?: boolean;
-  contacts?: QuickContactOption[];
+  owner?: string;
+  contacts: QuickContactOption[];
+  onBusy: (busy: boolean) => void;
 }) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<Draft>();
+  const [savedKeys, setSavedKeys] = useState<string[]>([]);
+  const [library, setLibrary] = useState(false);
+  const [savedKey, setSavedKey] = useState('');
+  const [toast, setToast] = useState('');
+  const [saveContact, setSaveContact] = useState(false);
+  const [alias, setAlias] = useState('');
+
+  const [url, setUrl] = useState('');
   const [recording, setRecording] = useState(false);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [segmenting, setSegmenting] = useState(false);
-  const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
-  const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [segments, setSegments] = useState<DetectedSegment[]>([]);
-  const [detectedPage, setDetectedPage] = useState<number>(currentPage);
-  const [transcript, setTranscript] = useState('');
-  const [deliveryMode, setDeliveryMode] = useState<'public' | 'direct'>('public');
-  const [selectedPersonId, setSelectedPersonId] = useState('');
-  const [teacherCode, setTeacherCode] = useState('');
+  const [paused, setPaused] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [open, setOpen] = useState(false);
   const [sending, setSending] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const startTimeRef = useRef(0);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const speechRef = useRef<BrowserSpeechRecognition | null>(null);
-  const speechPartsRef = useRef<string[]>([]);
-  const interimRef = useRef('');
-
-  useEffect(
-    () => () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-      streamRef.current?.getTracks().forEach((t) => t.stop());
+  const [starting, setStarting] = useState(false);
+  const [restoring, setRestoring] = useState(!!owner);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState('');
+  const [recipient, setRecipient] = useState('');
+  const [code, setCode] = useState('');
+  const recorder = useRef<MediaRecorder | null>(null);
+  const pages = useRef<number[]>([]);
+  const clock = useRef(0);
+  const mounted = useRef(false);
+  const sendingRef = useRef(false);
+  const selectedTeacher = contacts.find(c => c.personId === recipient);
+  const preference = 'ghars:recipient:' + owner;
+  useEffect(() => {
+    mounted.current = true;
+    let active = true;
+    if (owner) {
+      void listSaved(owner)
+        .then((keys) => {
+          if (active) setSavedKeys(keys);
+        })
+        .catch(() => {});
       try {
-        speechRef.current?.stop();
-      } catch {
-        // ignore
-      }
-    },
-    [],
-  );
-
-  function startSpeechRecognition() {
-    if (typeof window === 'undefined') return;
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) return;
-    try {
-      const rec = new SpeechRec();
-      rec.lang = 'ar-SA';
-      rec.continuous = true;
-      rec.interimResults = true;
-      speechPartsRef.current = [];
-      interimRef.current = '';
-      rec.onresult = (event) => {
-        let interim = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const res = event.results[i];
-          const text = res?.[0]?.transcript?.trim() ?? '';
-          if (!text) continue;
-          if (res.isFinal) {
-            speechPartsRef.current.push(text);
-          } else {
-            interim += ' ' + text;
-          }
-        }
-        interimRef.current = interim.trim();
-      };
-      rec.onerror = () => undefined;
-      rec.start();
-      speechRef.current = rec;
-    } catch {
-      speechRef.current = null;
+        const last = localStorage.getItem(preference);
+        setRecipient(last === 'public' ? last : contacts.find(c => c.personId === last)?.personId ?? '');
+      } catch {}
+      void draftStore(owner)
+        .then((value) => {
+          if (active && value && !recorder.current) setDraft(value);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setRestoring(false);
+        });
     }
-  }
-
-  async function startRecording() {
-    if (isGuest) {
-      window.dispatchEvent(new CustomEvent('ghars:open-drawer'));
-      return;
-    }
-    if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices ||
-      typeof MediaRecorder === 'undefined'
-    ) {
-      setError(ar.sessions.audio.unsupported);
-      return;
-    }
-    setOpen(true);
-    setError(null);
-    setMessage(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-      chunksRef.current = [];
-      const preferred = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'].find(
-        (t) => MediaRecorder.isTypeSupported(t),
-      );
-      const recorder = preferred
-        ? new MediaRecorder(stream, { mimeType: preferred })
-        : new MediaRecorder(stream);
-      recorderRef.current = recorder;
-
-      startSpeechRecognition();
-
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      recorder.onstop = () => {
-        const raw = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-        streamRef.current?.getTracks().forEach((t) => t.stop());
-        streamRef.current = null;
-        const capturedText = [...speechPartsRef.current, interimRef.current]
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .join(' ');
-        void segmentRecording(raw, capturedText);
-      };
-
-      recorder.start(250);
-      startTimeRef.current = Date.now();
-      setElapsedSeconds(0);
-      setAudioBlob(null);
-      setAudioUrl(null);
-      setSegments([]);
-      setTranscript('');
-      setRecording(true);
-
-      if (timerRef.current) clearInterval(timerRef.current);
-      timerRef.current = setInterval(() => {
-        const sec = Math.floor((Date.now() - startTimeRef.current) / 1000);
-        setElapsedSeconds(sec);
-        if (sec >= 1200) stopRecording();
-      }, 250);
-    } catch {
-      setError(ar.sessions.audio.unsupported);
-    }
-  }
-
-  function stopRecording() {
+    return () => {
+      active = false;
+      mounted.current = false;
+      const rec = recorder.current;
+      if (rec && rec.state !== 'inactive') rec.stop();
+      rec?.stream.getTracks().forEach((t) => t.stop());
+    };
+  }, [owner, preference]);
+  useEffect(() => {
+    if (!draft) return;
+    const src = URL.createObjectURL(draft.audio);
+    setUrl(src);
+    return () => URL.revokeObjectURL(src);
+  }, [draft]);
+  useEffect(() => {
+    if (recording && !pages.current.includes(currentPage)) pages.current.push(currentPage);
+  }, [currentPage, recording]);
+  useEffect(() => {
+    onBusy(recording || sending || starting);
     if (!recording) return;
-    if (timerRef.current) clearInterval(timerRef.current);
-    timerRef.current = null;
-    const sec = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
-    setElapsedSeconds(sec);
-    setRecording(false);
-    try {
-      speechRef.current?.stop();
-    } catch {
-      // ignore
+    const guard = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', guard);
+    const timer = setInterval(() => {
+      if (paused) return;
+      const seconds = Math.floor((Date.now() - clock.current) / 1000);
+      setElapsed(seconds);
+      if (seconds >= 1200) stop();
+    }, 250);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('beforeunload', guard);
+    };
+  }, [recording, paused, sending, starting, onBusy]);
+
+  async function start() {
+    if (!owner) {
+      window.dispatchEvent(new Event('ghars:open-drawer'));
+      return;
     }
-    speechRef.current = null;
-    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-      recorderRef.current.stop();
+    if (draft) {
+      setOpen(true);
+      return;
     }
-  }
-
-  async function segmentRecording(rawBlob: Blob, clientSpeechTranscript: string) {
-    setSegmenting(true);
-    setMessage(ar.sessions.audio.segmenting);
+    setToast('');
+    setStarting(true);
+    setError('');
+    let stream: MediaStream | undefined;
     try {
-      const wavBlob = await convertBlobTo16kWav(rawBlob);
-      const localUrl = URL.createObjectURL(wavBlob);
-      setAudioBlob(wavBlob);
-      setAudioUrl(localUrl);
-
-      const form = new FormData();
-      form.set('page', String(currentPage));
-      form.set('pages', String(currentPage));
-      if (clientSpeechTranscript) {
-        form.set('clientTranscript', clientSpeechTranscript);
-      }
-      form.set('audio', wavBlob, 'quick-recitation.wav');
-
-      const res = await fetch('/api/segment-verses', {
-        method: 'POST',
-        body: form,
-      });
-      if (!res.ok) {
-        setError(ar.sessions.audio.segmentFailed);
-        setMessage(null);
+      stopListening();
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mounted.current) {
+        stream.getTracks().forEach((t) => t.stop());
         return;
       }
-      const data = (await res.json()) as {
-        page?: number;
-        detectedStartPage?: number;
-        transcript?: string;
-        segments?: DetectedSegment[];
+      const mimeType = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'].find((t) =>
+        MediaRecorder.isTypeSupported(t),
+      );
+      const rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      recorder.current = rec;
+      const chunks: Blob[] = [];
+      pages.current = [currentPage];
+      let last = 0;
+      const snapshot = (): Draft => ({
+        audio: new Blob(chunks, { type: rec.mimeType || chunks[0]?.type || 'audio/webm' }),
+        pages: [...pages.current],
+        seconds: Math.min(
+          1200,
+          Math.max(1, Math.round(((pauseAt.current || Date.now()) - clock.current) / 1000)),
+        ),
+      });
+      rec.ondataavailable = (e) => {
+        if (!e.data.size) return;
+        chunks.push(e.data);
+        if (Date.now() - last > 12000) {
+          last = Date.now();
+          void draftStore(owner, snapshot()).catch(() => setError(ar.flow.localFailed));
+        }
       };
-      if (data.transcript) setTranscript(data.transcript);
-      if (Array.isArray(data.segments) && data.segments.length > 0) {
-        setSegments(data.segments);
-        const startPage =
-          data.detectedStartPage ?? data.segments[0]?.pageNumber ?? data.page ?? currentPage;
-        setDetectedPage(startPage);
-        window.dispatchEvent(
-          new CustomEvent('ghars:live-segments', {
-            detail: {
-              audioUrl: localUrl,
-              segments: data.segments.map((s) => ({
-                verseKey: s.verseKey,
-                startMs: s.startMs,
-                endMs: s.endMs,
-              })),
-            },
-          }),
-        );
-        setMessage(ar.sessions.audio.segmentedSuccess);
-      } else {
-        setError(ar.sessions.audio.segmentFailed);
-        setMessage(null);
-      }
+      rec.onstop = async () => {
+        rec.stream.getTracks().forEach((t) => t.stop());
+        const value = snapshot();
+        if (value.audio.size) void draftStore(owner, value).catch(() => setError(ar.flow.localFailed));
+        if (!mounted.current) return;
+        setRecording(false);
+        setPaused(false);
+        if (!value.audio.size) {
+          setError(f.noAudio);
+          return;
+        }
+        setStarting(true);
+        try {
+          const prepared = await prepareAudio(value.audio);
+          value.audio = prepared.audio;
+          value.seconds = Math.min(1200, prepared.seconds);
+        } catch {
+          // Keep the browser recording when this codec cannot be decoded.
+        } finally {
+          if (mounted.current) setStarting(false);
+        }
+        if (!mounted.current) return;
+        setDraft(value);
+        setOpen(true);
+        void draftStore(owner, value).catch(() => setError(ar.flow.localFailed));
+      };
+      pauseAt.current = 0;
+      clock.current = Date.now();
+      setElapsed(0);
+      startMushafRecording(rec, 1000);
+      setRecording(true);
     } catch {
-      const fallbackUrl = URL.createObjectURL(rawBlob);
-      setAudioBlob(rawBlob);
-      setAudioUrl(fallbackUrl);
-      setError(ar.sessions.audio.segmentFailed);
-      setMessage(null);
+      stream?.getTracks().forEach((t) => t.stop());
+      setError(f.noRecording);
     } finally {
-      setSegmenting(false);
+      setStarting(false);
     }
   }
-
-  async function handleSendSession() {
-    if (!audioBlob) return;
-    setSending(true);
-    setError(null);
+  const pauseAt = useRef(0);
+  function pause() {
+    const rec = recorder.current;
+    if (rec?.state === 'recording') {
+      rec.pause();
+      pauseAt.current = Date.now();
+      setPaused(true);
+    } else if (rec?.state === 'paused') {
+      clock.current += Date.now() - pauseAt.current;
+      pauseAt.current = 0;
+      rec.resume();
+      setPaused(false);
+    }
+  }
+  function stop() {
+    const rec = recorder.current;
+    if (rec && rec.state !== 'inactive') rec.stop();
+  }
+  async function clear() {
+    if (owner && !savedKey) await draftStore(owner, null).catch(() => setError(f.localFailed));
+    setSavedKey('');
+    setDraft(undefined);
+    setOpen(false);
+    setDeleting(false);
+    setCode('');
+    setAlias('');
+    setSaveContact(false);
+    setError('');
+  }
+  async function saveLocal() {
+    if (!draft || !owner) return;
+    const key = owner + ':' + Date.now();
     try {
+      await draftStore(key, draft);
+      setSavedKeys((keys) => [key, ...keys]);
+      await clear();
+      setToast(f.localReady);
+    } catch {
+      setError(f.localFailed);
+    }
+  }
+  async function loadSaved(key: string) {
+    const value = await draftStore(key).catch(() => undefined);
+    if (!value) {
+      setError(f.noAudio);
+      setLibrary(false);
+      return;
+    }
+    setError('');
+    setSavedKey(key);
+    setDraft(value);
+    setLibrary(false);
+    setOpen(true);
+  }
+  async function remove() {
+    if (savedKey) {
+      try {
+        await draftStore(savedKey, null);
+      } catch {
+        setError(f.localFailed);
+        return;
+      }
+      setSavedKeys((keys) => keys.filter((key) => key !== savedKey));
+    }
+    await clear();
+  }
+  async function send(privateSave: boolean) {
+    if (!owner || !draft || sendingRef.current) return;
+    if (!navigator.onLine) { setError(f.offline); return; }
+    sendingRef.current = true;
+    setSending(true);
+    setError('');
+    try {
+      const target=privateSave?'private':recipient==='code'?'code:'+toAsciiDigits(code.trim()):recipient;
+      if(draft.request?.target!==target){
+        draft.request={target,id:crypto.randomUUID()};
+        await draftStore(savedKey||owner,draft).catch(()=>setError(f.localFailed));
+      }
+      let audio = draft.audio;
       const form = new FormData();
-      form.set('durationSeconds', String(Math.max(1, elapsedSeconds)));
-      form.set('detectedPage', String(detectedPage));
-      form.set('deliveryMode', deliveryMode);
-      if (deliveryMode === 'direct') {
-        if (selectedPersonId) {
-          form.set('teacherId', selectedPersonId);
-        } else {
-          form.set('teacherCode', teacherCode.trim());
+      form.set('requestId',draft.request.id);
+      form.set('durationSeconds', String(draft.seconds));
+      form.set('page', String(draft.pages[0]));
+      form.set('detectedPage', String(draft.pages[0]));
+      form.set('pages', draft.pages.join(','));
+      form.set('privateSave', String(privateSave));
+      form.set('deliveryMode', privateSave || recipient === 'public' ? 'public' : 'direct');
+      if (!privateSave) {
+        if (recipient === 'code') {
+          form.set('teacherCode', toAsciiDigits(code.trim()));
+          if (saveContact) form.set('name', alias.trim());
+        } else if (recipient !== 'public') form.set('teacherId', recipient);
+        try {
+          const wav = audio.type === 'audio/wav' ? audio : (await prepareAudio(audio, 'align')).audio;
+          const alignment = new FormData();
+          alignment.set('audio', wav, 'recitation.wav');
+          alignment.set('page', String(draft.pages[0]));
+          alignment.set('pages', draft.pages.join(','));
+          const res = await fetch('/api/segment-verses', {
+            method: 'POST',
+            body: alignment,
+            signal: AbortSignal.timeout(90000),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { segments?: DetectedSegment[]; detectedStartPage?: number };
+            if (data.segments?.length) {
+              form.set(
+                'segments',
+                JSON.stringify(
+                  data.segments.map(({ verseKey, startMs, endMs }) => ({ verseKey, startMs, endMs })),
+                ),
+              );
+              form.set(
+                'detectedPage',
+                String(data.detectedStartPage ?? data.segments[0].pageNumber ?? draft.pages[0]),
+              );
+            }
+          }
+        } catch {
+          /* Raw recording remains playable when alignment is unavailable. */
         }
       }
-      form.set(
-        'segments',
-        JSON.stringify(
-          segments.map((s) => ({
-            verseKey: s.verseKey,
-            startMs: s.startMs,
-            endMs: s.endMs,
-          })),
-        ),
-      );
-      form.set('audio', audioBlob, 'recitation.wav');
-
-      const res = await createAndSubmitQuickRecitationSession(form);
-      if (res.error) {
-        setError(res.error);
+      form.set('audio', audio, 'recitation.' + extension(audio));
+      const result = await createAndSubmitQuickRecitationSession(form);
+      if (result.error) {
+        setError(result.error);
         return;
       }
-      setOpen(false);
-      router.push('/sessions?sent=submitted');
-      router.refresh();
+      if (!privateSave) {
+        try {
+          localStorage.setItem(preference, recipient === 'code' ? result.teacherId ?? '' : recipient);
+        } catch {}
+      }
+      await clear();
+      router.push('/sessions?sent=' + (privateSave ? 'saved' : 'submitted'));
+    } catch {
+      setError(ar.sessions.audio.saveFailed);
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   }
-
-  const minutes = Math.floor(elapsedSeconds / 60);
-  const seconds = elapsedSeconds % 60;
-
+  const extension = (b: Blob) =>
+    b.type.includes('mp4')
+      ? 'm4a'
+      : b.type.includes('ogg')
+        ? 'ogg'
+        : b.type.includes('wav')
+          ? 'wav'
+          : 'webm';
+  const time = (n: number) => [Math.floor(n / 60), n % 60].map((v) => String(v).padStart(2, '0')).join(':');
   return (
     <>
-      <button
-        type="button"
-        onClick={() => {
-          if (isGuest) {
-            window.dispatchEvent(new CustomEvent('ghars:open-drawer'));
-            return;
-          }
-          if (recording) {
-            stopRecording();
-          } else if (open) {
-            setOpen(false);
-          } else {
-            void startRecording();
-          }
-        }}
-        className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
-          recording
-            ? 'animate-pulse border-red-600 bg-red-600 text-white'
-            : 'border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-800'
-        }`}
-      >
-        <span>🎙️</span>
-        <span>
-          {recording
-            ? `${ar.sessions.audio.stop} (${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')})`
-            : ar.sessions.audio.recordFromList}
-        </span>
-      </button>
-
-      {open && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center"
-          onClick={() => !recording && !segmenting && setOpen(false)}
-        >
-          <div
-            className="card max-h-[85dvh] w-full max-w-lg space-y-4 overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
+      {error && !open && <FormMessage error={error} />}
+      {toast && <FormMessage success={toast} />}
+      {owner && !recording && !starting && !draft && savedKeys.length > 0 && (
+        <button type="button" aria-label={f.localLibrary} onClick={() => setLibrary(true)}>
+          <svg
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            fill="none"
           >
-            <div className="flex items-center justify-between gap-2 border-b border-sand pb-3">
-              <div>
-                <h2 className="font-bold text-gold-dark">{ar.sessions.audio.title}</h2>
-                <p className="text-xs text-ink/70">{ar.sessions.audio.hint}</p>
-              </div>
-              <button
-                type="button"
-                disabled={recording || segmenting}
-                onClick={() => setOpen(false)}
-                className="btn-secondary px-3 py-1 text-xs"
-              >
-                {ar.mushaf.close}
+            <path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v10H3zM7 13v2m5-5v7m5-4v2" />
+          </svg>
+        </button>
+      )}
+      {library && (
+        <Sheet title={f.localLibrary} onClose={() => setLibrary(false)}>
+          {savedKeys.map((key) => (
+            <button key={key} className="menu-item w-full" onClick={() => loadSaved(key)}>
+              {new Date(Number(key.split(':')[1])).toLocaleString('ar-SA-u-ca-gregory')}
+            </button>
+          ))}
+        </Sheet>
+      )}
+      {recording ? (
+        <>
+          <button onClick={pause}>{paused ? f.resume : f.pause}</button>
+          <span className="text-danger" dir="ltr">
+            ● {time(elapsed)}
+          </span>
+          <button className="btn-primary" onClick={stop}>
+            {f.stop}
+          </button>
+        </>
+      ) : (
+        <button className="btn-primary gap-2" disabled={starting || restoring} onClick={start}>
+          <svg width="18" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <rect x="9" y="2" width="6" height="13" rx="3" />
+            <path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M9 22h6" />
+          </svg>
+          {draft ? f.pending : ar.sessions.audio.recordFromList}
+        </button>
+      )}
+      {draft && open && (
+        <Sheet
+          title={f.ready + ' · ' + time(draft.seconds)}
+          locked={sending}
+          onClose={() => {
+            if (savedKey) {
+              setSavedKey('');
+              setDraft(undefined);
+            }
+            setOpen(false);
+            setDeleting(false);
+          }}
+        >
+          <audio className="w-full" controls onPlay={stopListening} src={url || undefined} />
+          {error && (
+            <p role="alert" className="text-danger">
+              {error}
+            </p>
+          )}
+          <select
+            className="field-input"
+            aria-label={f.select}
+            disabled={sending}
+            value={recipient}
+            onChange={(e) => setRecipient(e.target.value)}
+          >
+            <option disabled value="">
+              {f.choose}
+            </option>
+            {contacts.map((c) => (
+              <option key={c.personId} value={c.personId}>
+                {c.name}
+              </option>
+            ))}
+            <option value="public">{f.public}</option>
+            <option value="code">{f.code}</option>
+          </select>
+          {recipient === 'code' && (
+            <input
+              className="field-input"
+              placeholder={f.code}
+              inputMode="numeric"
+              maxLength={6}
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+            />
+          )}
+          {recipient === 'code' && (
+            <>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={saveContact}
+                  onChange={(e) => setSaveContact(e.target.checked)}
+                />
+                {f.saveAlias}
+              </label>
+              {saveContact && (
+                <input
+                  className="field-input"
+                  placeholder={f.alias}
+                  maxLength={100}
+                  value={alias}
+                  onChange={(e) => setAlias(e.target.value)}
+                />
+              )}
+            </>
+          )}
+          <button
+            className="btn-primary w-full"
+            disabled={
+              sending ||
+              !recipient ||
+              (recipient === 'code' && (code.length !== 6 || (saveContact && alias.trim().length < 2)))
+            }
+            onClick={() => send(false)}
+          >
+            {sending
+              ? ar.mushaf.saving
+              : recipient === 'code' && code.length === 6
+                ? f.confirmSend + ' ' + code
+                : selectedTeacher ? f.sendTo + ' ' + selectedTeacher.name : f.submit}
+          </button>
+          {!sending && (
+            <details className="space-y-2">
+              <summary className="cursor-pointer py-2 text-center text-amber-brand">{f.other}</summary>
+              <button className="btn-secondary w-full" onClick={() => send(true)}>
+                {f.cloud}
               </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              {recording ? (
-                <button
-                  type="button"
-                  onClick={stopRecording}
-                  className="btn-secondary border-red-600 text-red-700"
-                >
-                  ⏹ {ar.sessions.audio.stop}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={segmenting}
-                  onClick={() => void startRecording()}
-                  className="btn-secondary"
-                >
-                  🎙️ {audioBlob ? ar.sessions.audio.restart : ar.sessions.audio.start}
+              {!savedKey && (
+                <button className="btn-secondary w-full" onClick={saveLocal}>
+                  {f.local}
                 </button>
               )}
-              <span className="font-mono text-sm font-bold" dir="ltr">
-                {String(minutes).padStart(2, '0')}:{String(seconds).padStart(2, '0')}
-              </span>
-            </div>
-
-            {segmenting && (
-              <p className="animate-pulse rounded-xl bg-amber-50 px-4 py-2 text-xs font-bold text-amber-900">
-                {ar.sessions.audio.segmenting}
-              </p>
-            )}
-
-            {message && !error && (
-              <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-success">
-                {message}
-              </p>
-            )}
-
-            {error && (
-              <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-danger">
-                {error}
-              </p>
-            )}
-
-            {segments.length > 0 && (
-              <div className="space-y-2 rounded-xl border border-sand bg-white p-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-gold-dark">{ar.sessions.audio.segments}:</span>
-                  <span className="rounded-full bg-sand px-2.5 py-0.5 font-bold text-gold-dark">
-                    {ar.mushaf.pageLabel}: {toArabicDigits(detectedPage)}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {segments.map((seg) => (
-                    <span
-                      key={seg.verseKey}
-                      className="rounded-lg border border-sand bg-card px-2 py-1 font-bold text-gold-dark"
-                    >
-                      {ar.sessions.verse} {toArabicDigits(seg.verseKey)}
-                    </span>
-                  ))}
-                </div>
-                {transcript && (
-                  <p className="pt-1 font-quran text-sm text-ink/80">{transcript}</p>
-                )}
-              </div>
-            )}
-
-            {audioUrl && <audio controls src={audioUrl} className="w-full" />}
-
-            {audioBlob && !segmenting && (
-              <div className="space-y-3 border-t border-sand pt-3">
-                <div className="space-y-2">
-                  <p className="text-xs font-bold text-gold-dark">{ar.sessions.deliveryModeLabel}</p>
-                  <div className="flex flex-wrap gap-3 text-xs font-bold">
-                    <label className="flex cursor-pointer items-center gap-1.5">
-                      <input
-                        type="radio"
-                        name="quickDeliveryMode"
-                        checked={deliveryMode === 'public'}
-                        onChange={() => setDeliveryMode('public')}
-                      />
-                      <span>{ar.sessions.deliveryPublic}</span>
-                    </label>
-                    <label className="flex cursor-pointer items-center gap-1.5">
-                      <input
-                        type="radio"
-                        name="quickDeliveryMode"
-                        checked={deliveryMode === 'direct'}
-                        onChange={() => setDeliveryMode('direct')}
-                      />
-                      <span>{ar.sessions.deliveryDirect}</span>
-                    </label>
-                  </div>
-                </div>
-
-                {deliveryMode === 'direct' && (
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      dir="ltr"
-                      maxLength={6}
-                      value={teacherCode}
-                      onChange={(e) => {
-                        setTeacherCode(e.target.value);
-                        if (e.target.value.trim()) setSelectedPersonId('');
-                      }}
-                      placeholder={ar.sessions.teacherCodeLabel}
-                      className="field-input text-xs"
-                    />
-                    {contacts.length > 0 && (
-                      <select
-                        value={selectedPersonId}
-                        onChange={(e) => {
-                          setSelectedPersonId(e.target.value);
-                          if (e.target.value) setTeacherCode('');
-                        }}
-                        className="field-input text-xs"
-                      >
-                        <option value="">{ar.profile.autoAccept.pickFromContacts}</option>
-                        {contacts.map((c) => (
-                          <option key={c.personId} value={c.personId}>
-                            {c.name} {c.code ? `(#${toArabicDigits(c.code)})` : ''}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  disabled={sending}
-                  onClick={() => void handleSendSession()}
-                  className="btn-primary w-full py-2.5 text-xs"
-                >
-                  {sending ? ar.mushaf.saving : ar.sessions.audio.uploadAndSend}
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
+              <a
+                className="btn-secondary w-full"
+                href={url}
+                download={'ghars-' + Date.now() + '.' + extension(draft.audio)}
+              >
+                {f.download}
+              </a>
+              <button
+                className="w-full py-2 text-danger"
+                onClick={() => (deleting ? remove() : setDeleting(true))}
+              >
+                {deleting ? f.confirm : f.deleteAudio}
+              </button>
+            </details>
+          )}
+        </Sheet>
       )}
     </>
   );

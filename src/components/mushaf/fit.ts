@@ -44,21 +44,32 @@ function rowOverflowPx(row: HTMLElement): number {
 }
 
 export function fitLines(container: HTMLElement) {
-  const base = Math.round(Math.min(42, Math.max(17, (container.clientWidth || 320) * 0.075)));
+  const style = getComputedStyle(container);
+  const rows = container.querySelectorAll<HTMLElement>('.mline');
+  const headers = container.querySelectorAll('.hrow').length;
+  const fitted = style.flexGrow === '1';
+  const height = fitted ? container.clientHeight : parseFloat(style.minHeight);
+  const rowHeight = rows.length * 1.72 + headers * 1.9;
+  const ceiling = height && rowHeight && container.closest('.reader-shell')
+    ? Math.max(fitted ? 1 : 17, (height - 4) / rowHeight)
+    : 42;
+  const base = Math.min(42, ceiling, Math.max(17, (container.clientWidth || 320) * 0.075));
   container.style.fontSize = `${base}px`;
 
-  container.querySelectorAll<HTMLElement>('.mline').forEach((row) => {
+  const minFont = Math.min(MIN_FONT, base);
+  let smallest = base;
+  rows.forEach((row) => {
     row.style.fontSize = `${base}px`;
     const m0 = measureRow(row);
     const avail0 = row.clientWidth - m0.fixed - SLACK;
-    let f = m0.nat > avail0 && m0.nat > 0 ? Math.max(MIN_FONT, base * (avail0 / m0.nat) * 0.985) : base;
+    let f = m0.nat > avail0 && m0.nat > 0 ? Math.max(minFont, base * (avail0 / m0.nat) * 0.985) : base;
 
     for (let it = 0; it < 6; it++) {
       row.style.fontSize = `${f.toFixed(2)}px`;
       const m = measureRow(row);
       const avail = row.clientWidth - m.fixed - SLACK;
       if (m.nat <= avail) break;
-      f = Math.max(MIN_FONT, f * (avail / m.nat) * 0.97);
+      f = Math.max(minFont, f * (avail / m.nat) * 0.97);
     }
 
     row.style.fontSize = `${f.toFixed(2)}px`;
@@ -66,8 +77,15 @@ export function fitLines(container: HTMLElement) {
       const m = measureRow(row);
       const avail = row.clientWidth - m.fixed - SLACK;
       const natTrue = m.nat + rowOverflowPx(row);
-      f = Math.max(MIN_FONT, f * (avail / natTrue) * 0.98);
+      f = Math.max(minFont, f * (avail / natTrue) * 0.98);
       row.style.fontSize = `${f.toFixed(2)}px`;
     }
+    smallest = Math.min(smallest, f);
   });
+
+  if (container.classList.contains('mushaf-opening')) {
+    rows.forEach((row) => {
+      row.style.fontSize = `${smallest.toFixed(2)}px`;
+    });
+  }
 }

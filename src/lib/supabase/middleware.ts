@@ -24,9 +24,7 @@ export async function updateSession(request: NextRequest) {
         setAll(cookiesToSet) {
           cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
           response = NextResponse.next({ request });
-          cookiesToSet.forEach(({ name, value, options }) =>
-            response.cookies.set(name, value, options),
-          );
+          cookiesToSet.forEach(({ name, value, options }) => response.cookies.set(name, value, options));
         },
       },
     },
@@ -49,10 +47,7 @@ export async function updateSession(request: NextRequest) {
 
   const { pathname } = request.nextUrl;
   const isPublicMushaf = /^\/mushaf\/(\d+)$/.test(pathname);
-  const isPublic =
-    PUBLIC_PATHS.has(pathname) ||
-    pathname.startsWith('/auth/') ||
-    isPublicMushaf;
+  const isPublic = PUBLIC_PATHS.has(pathname) || pathname.startsWith('/auth/') || isPublicMushaf;
 
   if (!signedIn && !isPublic) {
     const url = request.nextUrl.clone();
@@ -63,7 +58,7 @@ export async function updateSession(request: NextRequest) {
   const isAuthPage = ['/login', '/register', '/forgot-password'].includes(pathname);
   if (signedIn && isAuthPage) {
     const url = request.nextUrl.clone();
-    url.pathname = '/home';
+    url.pathname = '/';
     return NextResponse.redirect(url);
   }
 

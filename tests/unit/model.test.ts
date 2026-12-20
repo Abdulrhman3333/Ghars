@@ -43,6 +43,17 @@ function build(input: Partial<PageInput> & Pick<PageInput, 'words' | 'verses'>) 
 }
 
 describe('buildPageModel', () => {
+  it.each([['2:5', false], ['2:286', true]] as const)(
+    'only leaves the last full line ragged at a surah end (%s)',
+    (key, flush) => {
+      const last = build({
+        words: [1, 2, 3].map((i) => word(key, i, 15)),
+        verses: [verse(key)],
+      }).get(15);
+      expect(last).toMatchObject({ kind: 'words', flush });
+    },
+  );
+
   it('places each word on its own line and keeps reading order', () => {
     const model = build({
       words: [word('2:2', 1, 3), word('2:2', 2, 3), word('2:3', 1, 4)],

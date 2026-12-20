@@ -37,4 +37,4 @@ on conflict (name_ar) do nothing;
 -- 2) Then run (SQL editor or psql):
 --      select public.grant_role_by_email('you@example.com', 'admin');
 --    The first admin grant is allowed without an existing admin; afterwards only admins may grant.
--- Examiners:  select public.grant_role_by_email('examiner@example.com', 'examiner');
+-- Public queue: select public.grant_role_by_email('reviewer@example.com', 'corrector');

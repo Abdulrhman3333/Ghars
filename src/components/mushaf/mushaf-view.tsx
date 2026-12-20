@@ -1,7 +1,6 @@
 'use client';
 
 import {
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -9,6 +8,7 @@ import {
   useState,
   type CSSProperties,
   type MouseEvent,
+  type ReactNode,
   type TouchEvent,
 } from 'react';
 import { useRouter } from 'next/navigation';
@@ -17,9 +17,10 @@ import type { ErrorSubtype, ErrorType } from '@/lib/mushaf/load';
 import type { Line, LineItem, WordItem } from '@/lib/mushaf/model';
 import { errorColor, errorPalette } from '@/lib/mushaf/error-palette';
 import { clusterize } from '@/lib/mushaf/clusters';
-import { planLetter, planWord, type MarkPlan, type MarkRow, type Tool } from '@/lib/mushaf/plan';
+import { GapPicker } from './gaps';
+import { sessionMark, planLetter, planWord, type MarkPlan, type MarkRow, type Tool } from '@/lib/mushaf/plan';
 import {
-  clearSessionMarkChanges,
+  localWordClip,
   flushSessionMarkChanges,
   getSessionMarkChanges,
   mergeSessionMarkChanges,
@@ -31,9 +32,22 @@ import {
   loadAppearancePrefs,
   type MushafAppearancePrefs,
 } from '@/lib/mushaf/appearance';
-import { savePersonalMarks } from '@/lib/actions/marks';
-import { uploadWordCorrection } from '@/lib/actions/sessions';
-import { QuickMushafRecorder, type QuickContactOption } from './quick-mushaf-recorder';
+import { syncPersonalMarks } from '@/lib/mushaf/personal-marks-sync';
+import { toArabicDigits } from '@/lib/utils';
+import { WordRecorder } from './word-recorder';
+import { deleteWordCorrection } from '@/lib/actions/word-corrections';
+import { TajweedPicker } from './tajweed-picker';
+import { CorrectionToolbar, CorrectionToolOptions } from './correction-toolbar';
+import { RECITATION_TOOLBAR, correctionTools, toolbarLayout, type CorrectionTool } from '@/lib/mushaf/correction-toolbar';
+import { useCorrectionToolbars } from '@/lib/mushaf/correction-toolbar-storage';
+import { ayahAudioUrl, stopListening, useMushafListening, wordAudioUrl } from '@/lib/mushaf/listening';
+import { ReaderTop } from './reader-top';
+import { MarkedGlyph, MushafLine } from './mushaf-line';
+import { loadPageFont, OPENING_VERSE_GLYPHS, usePageFont } from './page-font';
+import { createClient } from '@/lib/supabase/client';
+import { FormMessage } from '@/components/form-feedback';
+import { Sheet } from '@/components/sheet';
+import { all, matches, type Filter } from '@/lib/mushaf/reading';
 import { fitLines } from './fit';
 import './mushaf.css';
 
@@ -46,11 +60,12 @@ export type VerseSegmentAudio = {
 };
 
 export type WordCorrectionAudio = {
+  gapIndex?:number|null;
+  markerId?:string;
   location: string;
   audioUrl: string;
 };
 
-const EMPTY_CONTACTS: QuickContactOption[] = [];
 const EMPTY_SEGMENTS: VerseSegmentAudio[] = [];
 const EMPTY_WORD_CORRECTIONS: WordCorrectionAudio[] = [];
 
@@ -61,64 +76,50 @@ type Props = {
   types: ErrorType[];
   subtypes: ErrorSubtype[];
   initialMarks: MarkRow[];
+  marksUnavailable?: boolean;
+  historyUnavailable?: boolean;
+  readingNotice?: ReactNode;
+  sessionSettings?: boolean;
+  history?: MarkRow[];
   hrefBase: string;
   sessionId: string | null;
   canEdit: boolean;
   isGuest?: boolean;
   localStoreKey?: string;
-  contacts?: QuickContactOption[];
   studentAudioUrl?: string | null;
   verseSegments?: VerseSegmentAudio[];
   initialWordCorrections?: WordCorrectionAudio[];
 };
 
-const FONT_BASE = 'https://verses.quran.foundation/fonts/quran/hafs/v2/woff2';
+function audioKey(location:string,gap?:number|null){return gap==null?location:location+'#'+gap}
 const LONG_PRESS_MS = 400;
-const MAX_CACHED_FONTS = 7;
 const SWIPE_MIN_X = 60;
-const AR_DIGITS = '٠١٢٣٤٥٦٧٨٩';
-const toAr = (n: number | string) => String(n).replace(/\d/g, (d) => AR_DIGITS[Number(d)]);
-
-const fontFaces = new Map<number, FontFace>();
-
-async function loadPageFont(page: number): Promise<string> {
-  const family = `QCFV2 P${page}`;
-  if (!fontFaces.has(page)) {
-    const face = new FontFace(family, `url(${FONT_BASE}/p${page}.woff2) format('woff2')`);
-    await face.load();
-    document.fonts.add(face);
-    fontFaces.set(page, face);
-    while (fontFaces.size > MAX_CACHED_FONTS) {
-      const oldest = fontFaces.keys().next().value;
-      if (oldest === undefined || oldest === page) break;
-      document.fonts.delete(fontFaces.get(oldest)!);
-      fontFaces.delete(oldest);
-    }
-  }
-  return family;
-}
 
 export function MushafView(props: Props) {
   const {
     page,
     lines,
     chapterNames,
-    types,
+    types: sourceTypes,
     subtypes,
     initialMarks,
+    history,
     hrefBase,
     sessionId,
     canEdit,
     isGuest = false,
     localStoreKey,
-    contacts = EMPTY_CONTACTS,
     studentAudioUrl = null,
     verseSegments = EMPTY_SEGMENTS,
     initialWordCorrections = EMPTY_WORD_CORRECTIONS,
   } = props;
   const router = useRouter();
-  const storageKey = sessionId ?? localStoreKey ?? 'self';
+  const storageKey = localStoreKey ?? sessionId ?? 'self';
 
+  const personal = !sessionId && (isGuest || !!localStoreKey?.startsWith('self:'));
+  const types = useMemo(() => personal && !sourceTypes.some(t=>t.code==='addition')
+    ? [...sourceTypes,{id:-1,code:'addition',name_ar:ar.flow.addition,color_hex:'#1d4ed8'}]
+    : sourceTypes,[personal,sourceTypes]);
   const typeById = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
   const [appearance, setAppearance] = useState<MushafAppearancePrefs>(() =>
     getDefaultAppearancePrefs(types),
@@ -134,41 +135,39 @@ export function MushafView(props: Props) {
   }, [types]);
 
   const orderedTypes = useMemo(() => {
-    const byCode = new Map(types.map((t) => [t.code, t]));
+    const byCode = new Map(types.filter(t=>sessionId || personal || t.code!=='addition').map((t) => [t.code, t]));
     const ordered = appearance.orderedTypeCodes
       .map((code) => byCode.get(code))
       .filter((t): t is ErrorType => t !== undefined);
-    const remaining = types.filter((t) => !appearance.orderedTypeCodes.includes(t.code));
+    const remaining = types.filter((t) => (sessionId || personal || t.code!=='addition') && !appearance.orderedTypeCodes.includes(t.code));
     return [...ordered, ...remaining];
-  }, [types, appearance.orderedTypeCodes]);
+  }, [types, appearance.orderedTypeCodes, sessionId]);
 
-  const quickTypes = useMemo(() => {
-    const hiddenSet = new Set(appearance.hiddenTypeCodes);
-    const visible = orderedTypes.filter((t) => !hiddenSet.has(t.code));
-    return visible.length > 0 ? visible : orderedTypes.slice(0, 1);
-  }, [orderedTypes, appearance.hiddenTypeCodes]);
-
-  const defaultTool: Tool = quickTypes[0]?.id ?? types[0]?.id ?? 'erase';
+  const sessionToolbars = useCorrectionToolbars(storageKey.split(':')[1] ?? storageKey, sessionId ?? undefined);
+  const toolbar = sessionId ? sessionToolbars.active : RECITATION_TOOLBAR;
+  const options = useMemo(() => correctionTools(types, subtypes), [types, subtypes]);
+  const { visible: quickTools, more: extraTools } = useMemo(() => toolbarLayout(toolbar, options), [toolbar, options]);
+  const defaultTool: Tool = quickTools[0]?.typeId ?? types[0]?.id ?? 'erase';
+  const defaultSubtype = quickTools[0]?.subtypeId ?? null;
 
   const [rows, setRows] = useState<MarkRow[]>(initialMarks);
   const rowsRef = useRef<MarkRow[]>(initialMarks);
   const [tool, setTool] = useState<Tool>(defaultTool);
-  const [subtypeId, setSubtypeId] = useState<number | null>(null);
+  const [subtypeId, setSubtypeId] = useState<number | null>(defaultSubtype);
+  const additionId=types.find(t=>t.code==='addition')?.id;
+  const [gapWord,setGapWord]=useState<Pick<WordItem, 'location' | 'text'> | null>(null);
   const palette = useMemo(() => errorPalette(types, subtypes), [types, subtypes]);
   const subtypeById = useMemo(() => new Map(subtypes.map(subtype => [subtype.id, subtype])), [subtypes]);
   const [modalTool, setModalTool] = useState<Tool | null>(null);
   const [modalSubtype, setModalSubtype] = useState<number | null>(null);
+  const [tajweedOpen, setTajweedOpen] = useState(false);
+  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
   const [advancedTypeId, setAdvancedTypeId] = useState<number | null>(null);
+  const bannerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [fontFor, setFontFor] = useState<number | null>(null);
-  const [fontError, setFontError] = useState(false);
   const [modal, setModal] = useState<{ location: string; text: string } | null>(null);
-  const [unsavedCount, setUnsavedCount] = useState(0);
-  const [savingAll, setSavingAll] = useState(false);
-  const [leavePromptTarget, setLeavePromptTarget] = useState<string | null>(null);
 
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
@@ -176,28 +175,104 @@ export function MushafView(props: Props) {
   const [liveStudentUrl, setLiveStudentUrl] = useState<string | null>(studentAudioUrl);
   const [liveSegments, setLiveSegments] = useState<VerseSegmentAudio[]>(verseSegments);
   const [wordCorrections, setWordCorrections] = useState<Map<string, string>>(
-    () => new Map(initialWordCorrections.map((c) => [c.location, c.audioUrl])),
+    () => new Map(initialWordCorrections.map((c) => [audioKey(c.location,c.gapIndex), c.audioUrl])),
   );
-  const [lastHighlightedWord, setLastHighlightedWord] = useState<{ location: string; text: string } | null>(null);
+  const [lastHighlightedWord, setLastHighlightedWord] = useState<{ location: string; text: string; gapIndex?:number } | null>(
+    null,
+  );
+  const [listening, setListening] = useState(false);
+  const reference = useMushafListening(storageKey + ':' + page);
+  function playReference(key: string, word: boolean) {
+    if (reference.playing !== key) stopAllAudio();
+    void reference.toggle(key, word ? wordAudioUrl(key) : ayahAudioUrl(key));
+  }
+
   const [playingVerseKey, setPlayingVerseKey] = useState<string | null>(null);
   const [playingWordLoc, setPlayingWordLoc] = useState<string | null>(null);
-  const [pttRecording, setPttRecording] = useState(false);
-  const [pttUploading, setPttUploading] = useState(false);
-
+  const fullAudioRef = useRef<HTMLAudioElement>(null);
+  const fullPausedByUser = useRef<HTMLAudioElement | null>(null);
   const studentAudioRef = useRef<HTMLAudioElement | null>(null);
   const studentTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const wordAudioRef = useRef<HTMLAudioElement | null>(null);
-  const pttRecorderRef = useRef<MediaRecorder | null>(null);
-  const pttStreamRef = useRef<MediaStream | null>(null);
-  const pttChunksRef = useRef<Blob[]>([]);
-  const pttStartRef = useRef<number>(0);
-
   const containerRef = useRef<HTMLDivElement>(null);
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressLong = useRef(false);
 
-  const editable = canEdit;
+  const editable = canEdit && (!!sessionId || personal);
+  const [filter, setFilter] = useState<Filter>(all);
+  const [pickVoice,setPickVoice]=useState(false);
+  const [playingFull,setPlayingFull]=useState(false);
+  useEffect(() => {
+    if (!sessionId || !canEdit) return;
+    try {
+      const value = JSON.parse(sessionStorage.getItem('ghars:tool:' + storageKey) ?? 'null');
+      if (value && (value.preset ?? RECITATION_TOOLBAR.id) === toolbar.id &&
+          types.some(t => t.id === value.tool)) {
+        setTool(value.tool);
+        setSubtypeId(value.subtypeId ?? null);
+        return;
+      }
+    } catch {}
+    setTool(defaultTool);
+    setSubtypeId(defaultSubtype);
+  }, [sessionId, canEdit, storageKey, toolbar.id, defaultTool, defaultSubtype, types]);
 
+  function selectTool(typeId: number, subtype: number | null) {
+    setListening(false);
+    reference.stop();
+    setPickVoice(false);
+    setTool(typeId);
+    setSubtypeId(subtype);
+    if (sessionId && canEdit) {
+      try {
+        sessionStorage.setItem('ghars:tool:' + storageKey, JSON.stringify({
+          tool: typeId, subtypeId: subtype, preset: toolbar.id,
+        }));
+      } catch {}
+    }
+  }
+
+  function pickTool(item: CorrectionTool) {
+    setMoreToolsOpen(false);
+    setPickVoice(false);
+    if (item.code === 'tajweed') {
+      setListening(false);
+      reference.stop();
+      setTajweedOpen(true);
+      return;
+    }
+    selectTool(item.typeId, item.subtypeId);
+  }
+  const [detail, setDetail] = useState<string | null>(null);
+  const [voice,setVoice] = useState<{path:string;url:string}>();
+  const owner = localStoreKey?.startsWith('self:') ? localStoreKey.slice(5) : '';
+  useEffect(() => {
+    function keys(event: KeyboardEvent) {
+      if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+      if (
+        document.querySelector('dialog[open],[role="dialog"]') ||
+        (event.target as HTMLElement)?.closest?.('input,textarea,select,[contenteditable]')
+      )
+        return;
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        navigateToPage(page + (event.key === 'ArrowLeft' ? 1 : -1));
+      }
+    }
+    function refresh() {
+      if (!personal) return;
+      try {
+        setFilter(JSON.parse(sessionStorage.getItem('ghars:filter:' + (owner || 'guest')) || 'null') || all);
+      } catch {}
+    }
+    refresh();
+    window.addEventListener('keydown', keys);
+    window.addEventListener('ghars:filter', refresh);
+    return () => {
+      window.removeEventListener('keydown', keys);
+      window.removeEventListener('ghars:filter', refresh);
+    };
+  }, [sessionId, page, owner, hrefBase, router, storageKey, canEdit]);
   useEffect(() => {
     setLiveStudentUrl(studentAudioUrl);
   }, [studentAudioUrl]);
@@ -207,15 +282,15 @@ export function MushafView(props: Props) {
   }, [verseSegments]);
 
   useEffect(() => {
-    setWordCorrections(new Map(initialWordCorrections.map((c) => [c.location, c.audioUrl])));
+    setWordCorrections(new Map(initialWordCorrections.map((c) => [audioKey(c.location,c.gapIndex), c.audioUrl])));
   }, [initialWordCorrections]);
 
   // Listen for live verse segmentation events dispatched by SessionAudioRecorder on the same page
   useEffect(() => {
     function onLiveSegments(event: Event) {
-      const custom = event as CustomEvent<{ audioUrl: string; segments: VerseSegmentAudio[] }>;
-      if (custom.detail) {
-        setLiveStudentUrl(custom.detail.audioUrl);
+      const custom = event as CustomEvent<{ sessionId: string; audioUrl: string; segments: VerseSegmentAudio[] }>;
+      if (custom.detail && custom.detail.sessionId === sessionId) {
+        setLiveStudentUrl(custom.detail.audioUrl || null);
         setLiveSegments(custom.detail.segments);
       }
     }
@@ -234,8 +309,7 @@ export function MushafView(props: Props) {
       activeStore &&
       sessionId &&
       activeStore.sessionId === sessionId &&
-      activeStore.audioUrl &&
-      activeStore.segments.length > 0
+      activeStore.audioUrl
     ) {
       setLiveStudentUrl(activeStore.audioUrl);
       setLiveSegments(activeStore.segments);
@@ -243,48 +317,52 @@ export function MushafView(props: Props) {
     return () => window.removeEventListener('ghars:live-segments', onLiveSegments);
   }, [sessionId]);
 
-  useEffect(() => () => {
-    if (studentTimerRef.current) clearInterval(studentTimerRef.current);
-    studentAudioRef.current?.pause();
-    wordAudioRef.current?.pause();
-    pttStreamRef.current?.getTracks().forEach((track) => track.stop());
-  }, []);
-
-  const segmentByVerse = useMemo(
-    () => new Map(liveSegments.map((s) => [s.verseKey, s])),
-    [liveSegments],
+  useEffect(
+    () => () => {
+      if (studentTimerRef.current) clearInterval(studentTimerRef.current);
+      studentAudioRef.current?.pause();
+      studentAudioRef.current=null;
+      wordAudioRef.current?.pause();
+    },
+    [],
   );
 
-  // Build map of location -> text and set of verseKeys present on this page
-  const { wordTextByLoc, pageVerseKeys } = useMemo(() => {
+  const segmentByVerse = useMemo(() => new Map(liveSegments.map((s) => [s.verseKey, s])), [liveSegments]);
+
+  const wordTextByLoc = useMemo(() => {
     const map = new Map<string, string>();
-    const vKeys = new Set<string>();
     for (const [, line] of lines) {
       if (line.kind !== 'words') continue;
-      for (const item of line.items) {
-        if (item.kind === 'word') {
-          map.set(item.location, item.text);
-          const [ch, v] = item.location.split(':');
-          if (ch && v) vKeys.add(`${ch}:${v}`);
-        } else if (item.kind === 'badge') {
-          vKeys.add(item.verseKey);
-        }
-      }
+      for (const item of line.items) if (item.kind === 'word') map.set(item.location,item.text);
     }
-    return { wordTextByLoc: map, pageVerseKeys: vKeys };
+    return map;
   }, [lines]);
 
-  const pageSegments = useMemo(
-    () => liveSegments.filter((s) => pageVerseKeys.has(s.verseKey)),
-    [liveSegments, pageVerseKeys],
-  );
+  async function toggleFull(){
+    const audio=fullAudioRef.current;
+    if(!audio)return;
+    if(!audio.paused){fullPausedByUser.current=audio;audio.pause();return}
+    stopAllAudio(true);
+    if(audio.ended)audio.currentTime=0;
+    else if(fullPausedByUser.current===audio)audio.currentTime=Math.max(0,audio.currentTime-2.5);
+    fullPausedByUser.current=null;
+    try {await audio.play()}
+    catch(error){
+      if(error instanceof DOMException && error.name==='AbortError')return;
+      setPlayingFull(false);
+      flashBanner(ar.flow.playFailed);
+    }
+  }
 
-  function stopAllAudio() {
+  function stopAllAudio(keepFull = false) {
+    stopListening();
+    if (!keepFull) fullAudioRef.current?.pause();
     if (studentTimerRef.current) {
       clearInterval(studentTimerRef.current);
       studentTimerRef.current = null;
     }
     studentAudioRef.current?.pause();
+    studentAudioRef.current=null;
     wordAudioRef.current?.pause();
     setPlayingVerseKey(null);
     setPlayingWordLoc(null);
@@ -299,19 +377,15 @@ export function MushafView(props: Props) {
     if (!liveStudentUrl || !seg) return;
     stopAllAudio();
 
-    const orderedSegments = [...liveSegments].sort((a, b) => a.startMs - b.startMs);
-    const startIdx = orderedSegments.findIndex((s) => s.verseKey === verseKey);
-    const queue = startIdx >= 0 ? orderedSegments.slice(startIdx) : [seg];
-    const finalEndSec = queue[queue.length - 1]!.endMs / 1000;
-
+    const finalEndSec = seg.endMs / 1000;
     const audio = new Audio(liveStudentUrl);
     studentAudioRef.current = audio;
     audio.currentTime = seg.startMs / 1000;
     setPlayingVerseKey(verseKey);
     try {
       await audio.play();
+      if(studentAudioRef.current!==audio || audio.paused)return;
       studentTimerRef.current = setInterval(() => {
-        const nowMs = audio.currentTime * 1000;
         if (audio.currentTime >= finalEndSec || audio.ended) {
           audio.pause();
           if (studentTimerRef.current) clearInterval(studentTimerRef.current);
@@ -319,24 +393,20 @@ export function MushafView(props: Props) {
           setPlayingVerseKey(null);
           return;
         }
-        const currentSeg =
-          queue.find((s) => nowMs >= s.startMs - 50 && nowMs <= s.endMs + 100) ??
-          queue.find((s) => nowMs <= s.endMs);
-        if (currentSeg) {
-          setPlayingVerseKey((prev) => (prev === currentSeg.verseKey ? prev : currentSeg.verseKey));
-        }
       }, 60);
     } catch {
+      if(studentAudioRef.current!==audio)return;
+      flashBanner(ar.flow.playFailed);
       setPlayingVerseKey(null);
     }
   }
 
-  async function togglePlayWordCorrection(location: string) {
+  async function togglePlayWordCorrection(location:string,gap?:number) {
     if (playingWordLoc === location) {
       stopAllAudio();
       return;
     }
-    const url = wordCorrections.get(location);
+    const url = wordCorrections.get(audioKey(location,gap));
     if (!url) return;
     stopAllAudio();
     const audio = new Audio(url);
@@ -350,93 +420,6 @@ export function MushafView(props: Props) {
     }
   }
 
-  async function startPttRecording() {
-    if (!editable || !sessionId || pttRecording || pttUploading) return;
-    if (!lastHighlightedWord) {
-      flashBanner(ar.mushaf.pttNoWord);
-      return;
-    }
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
-      flashBanner(ar.sessions.audio.unsupported);
-      return;
-    }
-    stopAllAudio();
-    try {
-      const capture = await navigator.mediaDevices.getUserMedia({ audio: true });
-      pttStreamRef.current = capture;
-      pttChunksRef.current = [];
-      const preferred = [
-        'audio/webm;codecs=opus',
-        'audio/ogg;codecs=opus',
-        'audio/mp4',
-      ].find((t) => MediaRecorder.isTypeSupported(t));
-      const recorder = preferred ? new MediaRecorder(capture, { mimeType: preferred }) : new MediaRecorder(capture);
-      pttRecorderRef.current = recorder;
-      const targetLoc = lastHighlightedWord.location;
-
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) pttChunksRef.current.push(event.data);
-      };
-      recorder.onstop = async () => {
-        pttStreamRef.current?.getTracks().forEach((track) => track.stop());
-        pttStreamRef.current = null;
-        const durationSec = Math.max(1, Math.round((Date.now() - pttStartRef.current) / 1000));
-        const mime = (recorder.mimeType || 'audio/webm').split(';')[0]?.trim() || 'audio/webm';
-        const blob = new Blob(pttChunksRef.current, { type: mime });
-        if (blob.size < 200) return;
-
-        // Immediately bind local blob URL so teacher can listen right away
-        const localUrl = URL.createObjectURL(blob);
-        setWordCorrections((prev) => {
-          const next = new Map(prev);
-          next.set(targetLoc, localUrl);
-          return next;
-        });
-
-        setPttUploading(true);
-        const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : mime.includes('wav') ? 'wav' : 'webm';
-        const form = new FormData();
-        form.set('sessionId', sessionId);
-        form.set('location', targetLoc);
-        form.set('durationSeconds', String(durationSec));
-        form.set('audio', blob, `word-correction.${ext}`);
-        const res = await uploadWordCorrection(form);
-        setPttUploading(false);
-        if (res.error) {
-          flashBanner(res.error);
-        } else if (res.correction) {
-          if (res.correction.audioUrl) {
-            setWordCorrections((prev) => {
-              const next = new Map(prev);
-              next.set(targetLoc, res.correction!.audioUrl);
-              return next;
-            });
-          }
-          flashBanner(ar.mushaf.pttSaved);
-        }
-      };
-
-      pttStartRef.current = Date.now();
-      recorder.start(100);
-      setPttRecording(true);
-    } catch (err) {
-      const errName = err instanceof DOMException ? err.name : '';
-      if (errName === 'NotReadableError' || errName === 'TrackStartError' || errName === 'AbortError') {
-        flashBanner(ar.mushaf.pttCallBusyNotice);
-      } else {
-        flashBanner(ar.sessions.audio.unsupported);
-      }
-    }
-  }
-
-  function stopPttRecording() {
-    if (!pttRecording) return;
-    setPttRecording(false);
-    if (pttRecorderRef.current && pttRecorderRef.current.state !== 'inactive') {
-      pttRecorderRef.current.stop();
-    }
-  }
-
   function commit(next: MarkRow[]) {
     rowsRef.current = next;
     setRows(next);
@@ -445,109 +428,51 @@ export function MushafView(props: Props) {
   useEffect(() => {
     let cancelled = false;
     async function hydrate() {
-      const changes = await getSessionMarkChanges(storageKey);
-      if (!cancelled) {
-        commit(mergeSessionMarkChanges(initialMarks, changes));
-        setUnsavedCount(isGuest ? 0 : changes.length);
+      if (!canEdit) {
+        commit(initialMarks);
+        return;
       }
-    }
-    void hydrate();
-    return () => {
-      cancelled = true;
-    };
-  }, [initialMarks, storageKey, isGuest]);
-
-  useEffect(() => {
-    window.dispatchEvent(new CustomEvent('ghars:unsaved-count', { detail: { count: unsavedCount } }));
-  }, [unsavedCount]);
-
-  useEffect(() => {
-    if (isGuest || unsavedCount === 0) return;
-    function onBeforeUnload(e: BeforeUnloadEvent) {
-      e.preventDefault();
-      e.returnValue = '';
-    }
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [isGuest, unsavedCount]);
-
-  const handleSaveMarks = useCallback(async (): Promise<boolean> => {
-    if (isGuest) {
-      flashBanner(ar.mushaf.guestLocalNotice);
-      return true;
-    }
-    if (sessionId) {
-      const sendBtn = document.querySelector<HTMLButtonElement>('button[data-session-send="true"]');
-      if (sendBtn) {
-        sendBtn.click();
-        return true;
-      }
-    }
-    setSavingAll(true);
-    try {
       await flushSessionMarkChanges(storageKey);
       const changes = await getSessionMarkChanges(storageKey);
-      if (changes.length === 0) {
-        setUnsavedCount(0);
-        return true;
+      if (!cancelled) {
+        const local = personal ? await getSessionMarkChanges(storageKey+':additions') : [];
+        if(cancelled)return;
+        commit(mergeSessionMarkChanges(mergeSessionMarkChanges(initialMarks,local), changes));
+        if(owner && changes.length) syncNotebook();
       }
-      const res = await savePersonalMarks(changes);
-      if (res.error) {
-        flashBanner(res.error);
-        return false;
-      }
-      await clearSessionMarkChanges(storageKey);
-      setUnsavedCount(0);
-      flashBanner(ar.mushaf.savedMarks);
-      router.refresh();
-      return true;
-    } finally {
-      setSavingAll(false);
     }
-  }, [isGuest, router, sessionId, storageKey]);
-
-  useEffect(() => {
-    function onRequestSave() {
-      void handleSaveMarks();
-    }
-    window.addEventListener('ghars:request-save', onRequestSave);
-    return () => window.removeEventListener('ghars:request-save', onRequestSave);
-  }, [handleSaveMarks]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setFontError(false);
-    loadPageFont(page)
-      .then(() => !cancelled && setFontFor(page))
-      .catch(() => !cancelled && setFontError(true));
+    void hydrate().catch(() => flashBanner(ar.flow.markError));
     return () => {
       cancelled = true;
     };
-  }, [page]);
+  }, [initialMarks, storageKey, isGuest, canEdit]);
 
-  // Preload adjacent pages (Next.js route + QCF v2 fonts for page-1 and page+1) for instant swipes
+
+  const { fontReady, basmalaFont } = usePageFont(page);
+
+  // Keep personal reading swipes fast without prefetching session or viewer data.
   useEffect(() => {
     const prevPage = Math.max(1, page - 1);
     const nextPage = Math.min(604, page + 1);
     const timer = setTimeout(() => {
       if (prevPage !== page) {
-        router.prefetch(`${hrefBase}${prevPage}`);
-        void loadPageFont(prevPage).catch(() => {});
+        if (personal) router.prefetch(`${hrefBase}${prevPage}`);
+        if (page !== 2) void loadPageFont(prevPage).catch(() => {});
       }
       if (nextPage !== page) {
-        router.prefetch(`${hrefBase}${nextPage}`);
+        if (personal) router.prefetch(`${hrefBase}${nextPage}`);
         void loadPageFont(nextPage).catch(() => {});
       }
     }, 150);
     return () => clearTimeout(timer);
-  }, [page, hrefBase, router]);
+  }, [page, hrefBase, personal, router]);
 
-  const fontReady = fontFor === page;
-  const familyStyle = { '--qcf': `'QCFV2 P${page}'` } as CSSProperties;
+  const openingVerseGlyphs = OPENING_VERSE_GLYPHS[page];
+  const familyStyle = { '--qcf': fontReady ? `'QCFV2 P${page}'` : 'var(--font-quran)' } as CSSProperties;
 
   useLayoutEffect(() => {
     const el = containerRef.current;
-    if (!fontReady || !el) return;
+    if (!el) return;
     fitLines(el);
     const ro = new ResizeObserver(() => fitLines(el));
     ro.observe(el);
@@ -556,13 +481,14 @@ export function MushafView(props: Props) {
       ro.disconnect();
       clearTimeout(t);
     };
-  }, [fontReady, lines]);
+  }, [fontReady, basmalaFont, lines]);
 
   /* Apply changes instantly in memory and persist them locally for the final batch send. */
   function enqueue(build: () => MarkPlan | null) {
     if (!editable) return;
     const plan = build();
     if (!plan) return;
+    if(plan.location.startsWith("1:1:")) return flashBanner(ar.mushaf.bismillahBlocked);
     const removeIds = new Set(plan.removeIds);
     const insertId = plan.insert ? crypto.randomUUID() : null;
     const next = rowsRef.current.filter((row) => !removeIds.has(row.id));
@@ -571,53 +497,86 @@ export function MushafView(props: Props) {
         id: insertId!,
         location: plan.location,
         letterIndex: plan.insert.letterIndex,
+        gapIndex: plan.insert.gapIndex, note:plan.insert.note,
         typeId: plan.insert.typeId,
         subtypeId: plan.insert.subtypeId,
         readonly: false,
       });
       // Automatically link Push-to-Talk to the last highlighted word
       const text = wordTextByLoc.get(plan.location) ?? plan.location;
-      setLastHighlightedWord({ location: plan.location, text });
+      setLastHighlightedWord({ location: plan.location, text, gapIndex:plan.insert.gapIndex });
     } else {
       // If all marks on this word were erased and it was the PTT target, clear or keep if other marks remain
       const remainingOnLoc = next.some((r) => r.location === plan.location);
       if (remainingOnLoc) {
         const text = wordTextByLoc.get(plan.location) ?? plan.location;
         setLastHighlightedWord({ location: plan.location, text });
-      }
+      } else if (lastHighlightedWord?.location === plan.location) setLastHighlightedWord(null);
     }
+    const before = rowsRef.current;
     commit(next);
+    const deviceOnly = personal && (plan.insert?.typeId===-1 ||
+      before.some(row=>row.typeId===-1 && removeIds.has(row.id)));
     const change: LocalMarkChange = {
       ...plan,
       id: crypto.randomUUID(),
       insertId,
       createdAt: Date.now(),
     };
-    setBusy(true);
-    if (!isGuest) {
-      setUnsavedCount((c) => c + 1);
-    } else {
-      flashBanner(ar.mushaf.guestLocalNotice);
+    if(deviceOnly){
+      void saveSessionMarkChange(storageKey+':additions',change)
+        .then(()=>flashBanner(ar.mushaf.deviceOnly)).catch(()=>flashBanner(ar.flow.markError));
+      return;
     }
-    void saveSessionMarkChange(storageKey, change).finally(() => setBusy(false));
+    setBusy(true);
+    void saveSessionMarkChange(storageKey, change)
+      .then(syncNotebook)
+      .catch(() => flashBanner(ar.common.unexpected))
+      .finally(() => setBusy(false));
   }
 
+  function syncNotebook(){
+    if(!owner)return;
+    void syncPersonalMarks(storageKey,owner).then(changed=>{if(changed)router.refresh()})
+      .catch(()=>flashBanner(ar.mushaf.saveFailed));
+  }
+  useEffect(()=>{
+    if(!owner)return;
+    window.addEventListener('online',syncNotebook);
+    return ()=>window.removeEventListener('online',syncNotebook);
+  },[storageKey,owner]);
+
+  const [clipVersion,setClipVersion]=useState(0);
+  useEffect(()=>{
+    if(!personal || !lastHighlightedWord)return;
+    const {location,gapIndex}=lastHighlightedWord;
+    const key=audioKey(location,gapIndex);
+    let active=true,url='';
+    setWordCorrections(new Map());
+    void localWordClip(storageKey,key).then(clip=>{
+      if(!active || !clip)return;
+      url=URL.createObjectURL(clip.audio);
+      setWordCorrections(new Map([[key,url]]));
+    }).catch(()=>flashBanner(ar.flow.markError));
+    return ()=>{active=false;if(url)URL.revokeObjectURL(url)};
+  },[personal,storageKey,lastHighlightedWord,clipVersion]);
+
   function flashBanner(text: string) {
+    if (bannerTimer.current) clearTimeout(bannerTimer.current);
     setBanner(text);
-    setTimeout(() => setBanner(null), 3000);
+    bannerTimer.current = setTimeout(() => setBanner(null), 3000);
   }
 
   function navigateToPage(targetPage: number) {
     if (targetPage < 1 || targetPage > 604 || targetPage === page) return;
     const targetHref = `${hrefBase}${targetPage}`;
-    if (!isGuest && !sessionId && unsavedCount > 0) {
-      setLeavePromptTarget(targetHref);
-      return;
-    }
+    stopAllAudio();
     router.push(targetHref);
   }
 
   function onFrameClick(e: MouseEvent<HTMLDivElement>) {
+    if (pressLong.current) return;
+    if (sessionId && editable) return;
     const target = e.target as HTMLElement;
     if (target.closest('.qw') || target.closest('.ayah') || target.closest('button')) return;
     window.dispatchEvent(new CustomEvent('ghars:toggle-chrome'));
@@ -633,7 +592,7 @@ export function MushafView(props: Props) {
     if (!touchStartRef.current || e.changedTouches.length !== 1) return;
     const start = touchStartRef.current;
     touchStartRef.current = null;
-    if (pressLong.current) return;
+    if (pressLong.current && pressTimer.current) return;
     const touch = e.changedTouches[0]!;
     const deltaX = touch.clientX - start.x;
     const deltaY = touch.clientY - start.y;
@@ -650,10 +609,19 @@ export function MushafView(props: Props) {
   }
 
   function onWordTap(item: WordItem) {
+    if(editable && pickVoice){
+      setLastHighlightedWord({location:item.location,text:item.text});
+      setPickVoice(false);
+      return;
+    }
     if (!editable) {
+      if ((owner || !sessionId || rowsByLoc.get(item.location)?.some(r=>r.historical || r.gapIndex!=null)) && rowsByLoc.has(item.location)) {
+        setDetail(item.location);
+        return;
+      }
       // Student or viewer mode:
       // 1. If this word has a teacher voice correction, clicking the word plays the teacher's voice!
-      if (wordCorrections.has(item.location)) {
+      if (!editable && wordCorrections.has(item.location)) {
         void togglePlayWordCorrection(item.location);
         return;
       }
@@ -666,21 +634,26 @@ export function MushafView(props: Props) {
       return;
     }
     if (item.location.startsWith('1:1:')) return flashBanner(ar.mushaf.bismillahBlocked);
-    // One click: open/pop up the letters modal so the user can accurately highlight individual letters
+    if(tool===additionId){
+      setGapWord(item);
+      return;
+    }
     setModalTool(tool);
     setModalSubtype(subtypeId);
     setModal({ location: item.location, text: item.text });
-    setLastHighlightedWord({ location: item.location, text: item.text });
   }
 
+  useEffect(() => cancelPress, [page, editable, tool, subtypeId]);
+
   function startPress(item: WordItem) {
+    cancelPress();
     pressLong.current = false;
     pressTimer.current = setTimeout(() => {
+      if (pickVoice) return;
       pressLong.current = true;
+      if(tool==='erase') enqueue(()=>planWord(rowsRef.current,item.location,tool,subtypeId));
+      else enqueue(()=>sessionMark(rowsRef.current,item.location,tool,subtypeId,null,tool===additionId?0:undefined));
       if (navigator.vibrate) navigator.vibrate(15);
-      if (item.location.startsWith('1:1:')) return flashBanner(ar.mushaf.bismillahBlocked);
-      // Long-press: color the whole word directly
-      enqueue(() => planWord(rowsRef.current, item.location, tool, subtypeId));
     }, LONG_PRESS_MS);
   }
 
@@ -691,13 +664,14 @@ export function MushafView(props: Props) {
 
   const rowsByLoc = useMemo(() => {
     const m = new Map<string, MarkRow[]>();
-    for (const r of rows) {
+    for (const r of history ? [...rows,...history] : rows) {
+      if (personal && !matches(r, filter, owner)) continue;
       const list = m.get(r.location);
       if (list) list.push(r);
       else m.set(r.location, [r]);
     }
     return m;
-  }, [rows]);
+  }, [rows, owner, filter, history, personal]);
 
   const colorOf = (typeId: number, subtype: number | null = null) => {
     const type = typeById.get(typeId);
@@ -708,77 +682,97 @@ export function MushafView(props: Props) {
     const list = [...(rowsByLoc.get(loc) ?? [])].sort((a, b) => Number(a.readonly) - Number(b.readonly));
     let word: string | null = null;
     const letters = new Map<number, string>();
+    const current = list.some(r=>!r.historical && r.gapIndex==null);
     for (const r of list) {
+      if(r.gapIndex!=null || (current && r.historical)) continue;
+      const color = r.historical && sessionId ? 'color-mix(in srgb, '+colorOf(r.typeId, r.subtypeId)+' 80%, white)' : colorOf(r.typeId, r.subtypeId);
       if (r.letterIndex === null) {
-        if (word === null) word = colorOf(r.typeId, r.subtypeId);
+        if (word === null) word = color;
       } else if (!letters.has(r.letterIndex)) {
-        letters.set(r.letterIndex, colorOf(r.typeId, r.subtypeId));
+        letters.set(r.letterIndex, color);
       }
     }
+
     return { word, letters };
   }
 
   function renderItem(item: LineItem, key: number) {
     if (item.kind === 'badge') {
-      const hasVerseAudio = Boolean(liveStudentUrl && segmentByVerse.has(item.verseKey));
-      const isPlayingVerse = playingVerseKey === item.verseKey;
+      const hasVerseAudio = listening || Boolean(liveStudentUrl && segmentByVerse.has(item.verseKey));
+      const isPlayingVerse = (listening ? reference.playing : playingVerseKey) === item.verseKey;
+      const verseLabel = listening ? ar.listening.ayah : ar.mushaf.playStudentVerse;
+      const playVerse = () => listening ? playReference(item.verseKey, false) : void togglePlayVerse(item.verseKey);
+      const verseGlyph = fontReady ? openingVerseGlyphs?.[item.verseNumber - 1] : undefined;
       return (
         <span
           key={`b${key}`}
           role={hasVerseAudio ? 'button' : undefined}
           tabIndex={hasVerseAudio ? 0 : undefined}
-          onClick={hasVerseAudio ? () => void togglePlayVerse(item.verseKey) : undefined}
-          className={`ayah${hasVerseAudio ? ' has-audio' : ''}${isPlayingVerse ? ' playing' : ''}`}
+          aria-label={hasVerseAudio ? verseLabel+' '+toArabicDigits(item.verseNumber) : undefined}
+          aria-pressed={hasVerseAudio ? isPlayingVerse : undefined}
+          onKeyDown={hasVerseAudio ? event=>{
+            if(event.key==='Enter'||event.key===' '){
+              event.preventDefault();
+              playVerse();
+            }
+          }:undefined}
+          onClick={hasVerseAudio ? playVerse : undefined}
+          className={`ayah${verseGlyph ? ' ayah-qcf' : ''}${hasVerseAudio ? ' has-audio' : ''}${isPlayingVerse ? ' playing' : ''}`}
           title={
             hasVerseAudio
-              ? `${ar.mushaf.playStudentVerse} (${toAr(item.verseNumber)})`
-              : toAr(item.verseNumber)
+              ? `${verseLabel} (${toArabicDigits(item.verseNumber)})`
+              : toArabicDigits(item.verseNumber)
           }
         >
-          {isPlayingVerse ? '⏸' : toAr(item.verseNumber)}
+          {verseGlyph ? <span aria-hidden="true">{verseGlyph}</span> : isPlayingVerse ? '⏸' : toArabicDigits(item.verseNumber)}
         </span>
       );
     }
     const blocked = item.location.startsWith('1:1:');
     const { word, letters } = wordColors(item.location);
     const hasTeacherVoice = wordCorrections.has(item.location);
-    const isPttTarget = editable && lastHighlightedWord?.location === item.location;
-    const isPlayingWord = playingWordLoc === item.location;
+    const isPttTarget =
+      sessionId && appearance.showPttButton && editable && lastHighlightedWord?.location === item.location;
+    const isPlayingWord =
+      reference.playing === item.location ||
+      playingWordLoc === item.location ||
+      playingVerseKey === item.location.split(':').slice(0, 2).join(':');
     const cls = `qw${letters.size ? ' lm' : ''}${blocked ? ' blocked' : ''}${hasTeacherVoice ? ' has-voice' : ''}${isPttTarget ? ' ptt-target' : ''}`;
+    const marks=rowsByLoc.get(item.location)??[];
+    const gaps=marks.filter(r=>r.gapIndex!=null);
     const common = {
+      'data-before': gaps.some(r=>r.gapIndex===0)||undefined,
+      'data-inner': gaps.some(r=>r.gapIndex!>0)||undefined,
+      'data-multiple':new Set(marks.filter(r=>!r.historical && r.gapIndex==null).map(r=>r.id)).size>1||undefined,
+      id: 'word-'+item.location,
       'data-loc': item.location,
+      role: listening ? 'button' : undefined,
+      tabIndex: listening ? 0 : undefined,
+      'aria-label': listening ? ar.listening.word + ' ' + item.text : undefined,
+      'aria-pressed': listening ? reference.playing === item.location : undefined,
+      onKeyDown: (event: React.KeyboardEvent) => {
+        if (listening && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault();
+          playReference(item.location, true);
+        }
+      },
       title: hasTeacherVoice ? ar.mushaf.playTeacherWord : undefined,
-      onPointerDown: () => !blocked && editable && startPress(item),
+      onPointerDown: (event: React.PointerEvent) => {
+        if (!event.isPrimary) return cancelPress();
+        if (!listening && !blocked && editable && event.button === 0) startPress(item);
+      },
       onPointerUp: cancelPress,
       onPointerLeave: cancelPress,
       onPointerCancel: cancelPress,
-      onClick: blocked
+      onClick: listening ? () => playReference(item.location, true) : blocked
         ? () => flashBanner(ar.mushaf.bismillahBlocked)
         : () => {
-            if (!editable || !pressLong.current) onWordTap(item);
-          },
+          // Mount the sheet after the click, so a touch cannot also click a newly mounted control.
+          if (!editable || !pressLong.current) onWordTap(item);
+          pressLong.current = false;
+        },
       onContextMenu: (e: MouseEvent) => e.preventDefault(),
     };
-    if (letters.size) {
-      const clusters = clusterize(item.text);
-      return (
-        <span
-          key={`w${key}`}
-          className={cls}
-          style={{
-            color: word ?? undefined,
-            backgroundColor: isPlayingWord ? '#d1fae5' : undefined,
-          }}
-          {...common}
-        >
-          {clusters.map((cl, i) => (
-            <b key={i} style={{ color: letters.get(i) ?? word ?? undefined }}>
-              {cl}
-            </b>
-          ))}
-        </span>
-      );
-    }
     return (
       <span
         key={`w${key}`}
@@ -789,40 +783,12 @@ export function MushafView(props: Props) {
         }}
         {...common}
       >
-        {item.codeV2}
-      </span>
-    );
-  }
-
-  function renderLine(n: number, line: Line) {
-    if (line.kind === 'header') {
-      return (
-        <div key={n} className="hrow" data-line={n}>
-          <span className="hrow-name">﴿ سُورَةُ {chapterNames[line.chapterId] ?? ''} ﴾</span>
-        </div>
-      );
-    }
-    if (line.kind === 'basmala') {
-      return (
-        <div key={n} className="hrow" data-line={n}>
-          <span className="font-quran text-ink">بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ</span>
-        </div>
-      );
-    }
-    return (
-      <div key={n} data-line={n} className={`mline${line.flush ? ' flush' : ''}`}>
-        {line.markers.map((m) => (
-          <span
-            key={m}
-            data-fit="no"
-            className={`mark mark-${m}`}
-            title={m === 'sajda' ? 'موضع سجدة' : m === 'hizb' ? 'بداية الحزب' : 'بداية الربع'}
-          >
-            {m === 'sajda' ? '۩' : m === 'hizb' ? '۞' : ''}
-          </span>
+        {!letters.size ? (fontReady ? item.codeV2 : item.text) : fontReady ? (
+          <MarkedGlyph item={item} letters={letters} />
+        ) : clusterize(item.text).map((cl, i) => (
+          <span key={i} style={{ color: letters.get(i) }}>{cl}</span>
         ))}
-        {line.items.map((item, i) => renderItem(item, i))}
-      </div>
+      </span>
     );
   }
 
@@ -842,447 +808,322 @@ export function MushafView(props: Props) {
       (a, b) => Number(a.readonly) - Number(b.readonly),
     );
     for (const r of list) {
-      if (r.letterIndex !== null && !modalLetterMarks.has(r.letterIndex)) modalLetterMarks.set(r.letterIndex, r);
+      if (r.letterIndex !== null && !modalLetterMarks.has(r.letterIndex))
+        modalLetterMarks.set(r.letterIndex, r);
     }
   }
-  const prev = Math.max(1, page - 1);
-  const next = Math.min(604, page + 1);
+
+  function referenceButtons(location: string) {
+    const verse = location.split(':').slice(0, 2).join(':');
+    return (
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn-secondary" aria-pressed={reference.playing === location}
+          onClick={() => playReference(location, true)}>{ar.listening.word}</button>
+        <button type="button" className="btn-secondary" aria-pressed={reference.playing === verse}
+          onClick={() => playReference(verse, false)}>
+          {reference.playing === verse && <span aria-hidden="true">⏹ </span>}{ar.listening.ayah}
+        </button>
+        <small className="w-full">{ar.listening.credit}</small>
+        {reference.failed && <span role="status">{ar.flow.playFailed}</span>}
+      </div>
+    );
+  }
+
+  const activeTool = options.find(item => item.typeId === tool && item.subtypeId === subtypeId)
+    ?? options.find(item => item.typeId === tool && item.subtypeId === null);
 
   return (
-    <div className="space-y-3">
+    <div className="mushaf-page">
+      <ReaderTop
+        listening={{active: listening, toggle: () => {
+          cancelPress();
+          setPickVoice(false);
+          stopAllAudio();
+          setListening(!listening);
+        }}} playback={liveStudentUrl ? {playing:playingFull,toggle:toggleFull} : undefined} personal={personal} sessionSettings={props.sessionSettings} page={page} names={chapterNames} go={navigateToPage} scope={storageKey}/>
+      {props.readingNotice}
+      {(props.marksUnavailable || props.historyUnavailable) && (
+        <p role="alert" className="bg-amber-50 px-2 py-1 text-center text-sm text-amber-900">
+          {props.historyUnavailable ? ar.mushaf.historyUnavailable : ar.mushaf.marksUnavailable}{' '}
+          <button className="underline" onClick={() => router.refresh()}>{ar.flow.retry}</button>
+        </p>
+      )}
+      {listening && <p className="px-2 py-1 text-xs">{ar.listening.hint} {ar.listening.credit}</p>}
+      {reference.failed && !detail && !modal && <p role="status" className="gh-toast">{ar.flow.playFailed}</p>}
       {banner && (
-        <p role="status" className="rounded-xl bg-[#20342c] px-4 py-2 text-center text-xs font-bold text-white">
+        <p role="status" className="gh-toast">
           {banner}
         </p>
       )}
-      {!editable && <p className="text-center text-xs font-bold text-amber-brand">{ar.mushaf.sessionReadonly}</p>}
-
-      {/* Interactive audio bar for verses & teacher word corrections on this page */}
-      {(pageSegments.length > 0 || wordCorrections.size > 0) && (
-        <div className="mx-auto flex max-w-[820px] flex-wrap items-center justify-between gap-2 rounded-xl border border-sand bg-card/90 px-3 py-2 text-xs">
-          {pageSegments.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  if (playingVerseKey) {
-                    stopAllAudio();
-                  } else if (pageSegments[0]) {
-                    void togglePlayVerse(pageSegments[0].verseKey);
-                  }
-                }}
-                className={`rounded-lg border px-2.5 py-1 font-bold transition ${
-                  playingVerseKey
-                    ? 'border-red-600 bg-red-600 text-white'
-                    : 'border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-800'
-                }`}
-              >
-                {playingVerseKey
-                  ? `⏹ ${ar.mushaf.stopRecitation}`
-                  : `▶ ${ar.mushaf.playFromBeginning}`}
-              </button>
-              <span className="font-bold text-gold-dark">{ar.mushaf.playStudentVerse}:</span>
-              {pageSegments.map((seg) => {
-                const isPlaying = playingVerseKey === seg.verseKey;
-                return (
-                  <button
-                    key={seg.verseKey}
-                    type="button"
-                    onClick={() => void togglePlayVerse(seg.verseKey)}
-                    className={`rounded-lg border px-2 py-1 font-bold transition ${
-                      isPlaying
-                        ? 'border-emerald-700 bg-emerald-600 text-white'
-                        : 'border-sand bg-white text-gold-dark hover:border-amber-brand'
-                    }`}
-                  >
-                    {isPlaying ? '⏸' : '▶'} {toAr(seg.verseKey)}
-                  </button>
-                );
-              })}
+      {liveStudentUrl && <audio key={liveStudentUrl} ref={fullAudioRef} src={liveStudentUrl} preload="none"
+        onPlay={()=>setPlayingFull(true)} onPause={()=>setPlayingFull(false)}
+        onEnded={()=>setPlayingFull(false)} onEmptied={()=>setPlayingFull(false)}/>}
+      {owner &&
+        (filter.people.length > 0 || filter.from || filter.to) &&
+        rowsByLoc.size === 0 && <FormMessage success={ar.flow.noResults} />}
+      {detail && (
+        <Sheet title={wordTextByLoc.get(detail) ?? detail} onClose={() => {setDetail(null);setVoice(undefined)}}>
+          {referenceButtons(detail)}
+          {(rowsByLoc.get(detail)??[]).some(r=>r.gapIndex!=null) &&
+            <GapPicker text={wordTextByLoc.get(detail)??''} marks={(rowsByLoc.get(detail)??[]).filter(r=>r.gapIndex!=null)}/>}
+          <p>{ar.flow.repeatCount} · {toArabicDigits(new Set(rowsByLoc.get(detail)?.map(r=>r.id)).size)}</p>
+          {[...new Map(rowsByLoc.get(detail)?.map((r) => [r.id, r])).values()].map((r) => (
+            <div key={r.id} className="border-t border-sand py-2 text-sm">
+              {typeById.get(r.typeId)?.name_ar} {subtypes.find((t) => t.id === r.subtypeId)?.name_ar}
+              {r.note && <p>{r.note}</p>}
+              {r.historical && ' · '+(r.author || ar.flow.reviewer)}
+              {r.date && ' · ' + new Date(r.date).toLocaleDateString('ar-SA-u-ca-gregory')}
+              {r.gapIndex!=null && <span> · {r.gapIndex===0?ar.flow.beforeWord:ar.flow.beforeLetter+' '+toArabicDigits(r.gapIndex+1)}</span>}
+              {!r.historical && initialWordCorrections.filter(c=>c.location===detail && c.markerId===r.markerId &&
+                (c.gapIndex??null)===(r.gapIndex??null)).map(c=>
+                <audio key={c.audioUrl} controls onPlay={reference.stop} className="w-full" src={c.audioUrl}/>)}
+              {r.voice && <button className="btn-secondary mx-2" onClick={async()=>{
+                const path=r.voice!;
+                const {data}=await createClient().storage.from('audio').createSignedUrl(path,120);
+                setVoice({path,url:data?.signedUrl??''});
+              }}>{ar.mushaf.playTeacherWord}</button>}
+              {voice && voice.path===r.voice && (voice.url?<audio controls autoPlay onPlay={reference.stop} src={voice.url} className="w-full"/>:ar.flow.noAudio)}
             </div>
-          )}
-          {wordCorrections.size > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-bold text-emerald-800">{ar.mushaf.playTeacherWord}:</span>
-              {[...wordCorrections.keys()].map((loc) => {
-                const isPlaying = playingWordLoc === loc;
-                const label = wordTextByLoc.get(loc) ?? loc;
-                return (
-                  <button
-                    key={loc}
-                    type="button"
-                    onClick={() => void togglePlayWordCorrection(loc)}
-                    className={`rounded-lg border px-2 py-1 font-quran text-sm font-bold transition ${
-                      isPlaying
-                        ? 'border-emerald-700 bg-emerald-600 text-white'
-                        : 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:border-emerald-600'
-                    }`}
-                  >
-                    {isPlaying ? '⏸' : '🔊'} {label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
+          ))}
+        </Sheet>
       )}
-
       <div
         className="mushaf-frame"
         style={familyStyle}
+        onPointerDownCapture={() => { pressLong.current = false; }}
         onClick={onFrameClick}
         onTouchStart={onFrameTouchStart}
+        onTouchMove={(e) => {
+          const start = touchStartRef.current;
+          const touch = e.touches[0];
+          if (start && touch && Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > 12)
+            cancelPress();
+        }}
         onTouchEnd={onFrameTouchEnd}
       >
-        {fontError && (
-          <p role="alert" className="py-10 text-center text-sm font-bold text-danger">
-            {ar.mushaf.fontError}
-          </p>
-        )}
-        {!fontError && !fontReady && (
-          <p className="py-10 text-center text-sm font-bold text-gold-dark">{ar.mushaf.loading}</p>
-        )}
-        <div ref={containerRef} className="mushaf-lines" style={{ display: fontReady ? undefined : 'none' }}>
-          <div className="flex flex-col">{lines.map(([n, line]) => renderLine(n, line))}</div>
-          <p className="pt-1 text-center text-sm font-bold text-amber-brand">{toAr(page)}</p>
+        <div ref={containerRef} className={openingVerseGlyphs ? 'mushaf-lines mushaf-opening' : 'mushaf-lines'}>
+          <div className="flex flex-col">
+            {lines.map(([number, line]) => (
+              <MushafLine key={number} number={number} line={line} chapterNames={chapterNames}
+                page={page} basmalaFont={basmalaFont} renderItem={renderItem} />
+            ))}
+          </div>
         </div>
       </div>
 
-      <nav className="sticky bottom-2 z-20 mx-auto flex max-w-[820px] flex-wrap items-center justify-between gap-2 rounded-2xl border border-sand bg-card/95 p-2 shadow-lg backdrop-blur">
-        <div className="flex items-center gap-1.5">
-          <button type="button" onClick={() => navigateToPage(prev)} disabled={page <= 1} className="btn-secondary px-2 py-1 text-xs">
-            {ar.mushaf.prev}
-          </button>
-          <form
-            className="flex items-center gap-1"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const v = Number(new FormData(e.currentTarget).get('page'));
-              if (v >= 1 && v <= 604) navigateToPage(v);
-            }}
-          >
-            <input name="page" type="number" min={1} max={604} key={page} defaultValue={page} dir="ltr" aria-label={ar.mushaf.pageLabel} className="field-input w-16 py-1 text-center text-xs" />
-          </form>
-          <button type="button" onClick={() => navigateToPage(next)} disabled={page >= 604} className="btn-secondary px-2 py-1 text-xs">
-            {ar.mushaf.next}
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {quickTypes.map((type) => (
-            <button
-              key={type.id}
-              type="button"
-              aria-pressed={tool === type.id}
-              onClick={() => {
-                setTool(type.id);
-                setSubtypeId(
-                  type.code === 'harakat_errors'
-                    ? subtypes.find((subtype) =>
-                        subtype.error_type_id === type.id && subtype.code === 'vowel_form',
-                      )?.id ?? null
-                    : null,
-                );
-              }}
-              className="flex items-center gap-1 rounded-lg border border-sand bg-white px-2.5 py-1.5 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-amber-brand"
-            >
-              <span className="block h-3 w-3 rounded-full" style={{ background: colorOf(type.id) }} />
-              {type.code === 'harakat_errors'
-                ? ar.mushaf.harakat
-                : type.name_ar}
-            </button>
-          ))}
-          <button
-            type="button"
-            aria-haspopup="dialog"
-            onClick={() => {
-              setShowAdvanced(false);
-              setAdvancedOpen(true);
-            }}
-            className="rounded-lg border border-gold bg-card px-2.5 py-1.5 text-xs font-bold text-gold-dark"
-          >
-            {ar.mushaf.errorPalette.more}
-          </button>
-
-          {/* Push-to-Talk button for the teacher in a session */}
-          {editable && sessionId && appearance.showPttButton && (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={pttUploading}
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  void startPttRecording();
-                }}
-                onPointerUp={(e) => {
-                  e.preventDefault();
-                  stopPttRecording();
-                }}
-                onPointerLeave={() => {
-                  if (pttRecording) stopPttRecording();
-                }}
-                onPointerCancel={() => {
-                  if (pttRecording) stopPttRecording();
-                }}
-                onContextMenu={(e) => e.preventDefault()}
-                className={`flex select-none items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
-                  pttRecording
-                    ? 'animate-pulse border-red-600 bg-red-600 text-white'
-                    : lastHighlightedWord
-                      ? 'border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-800'
-                      : 'border-sand bg-white text-ink/60'
-                }`}
-              >
-                <span>🎙️</span>
-                <span>
-                  {pttRecording
-                    ? ar.mushaf.pttRecording
-                    : pttUploading
-                      ? ar.mushaf.pttSaving
-                      : ar.mushaf.pttHold}
-                </span>
-                {lastHighlightedWord && (
-                  <span className="rounded bg-black/20 px-1.5 py-0.5 font-quran text-sm">
-                    {lastHighlightedWord.text}
-                  </span>
-                )}
-              </button>
-              {lastHighlightedWord && wordCorrections.has(lastHighlightedWord.location) && (
+      {editable && (
+        <CorrectionToolbar tools={quickTools} active={activeTool} onSelect={pickTool}
+          onMore={() => {setListening(false);reference.stop();setMoreToolsOpen(true)}}
+          moreActive={typeof tool === 'number' && !quickTools.some(item => item === activeTool)}
+          recording={(personal || (sessionId && appearance.showPttButton)) && (
+            <>
+              <WordRecorder
+                sessionId={sessionId ?? ''}
+                storageKey={sessionId ? storageKey : undefined}
+                temporary={personal && lastHighlightedWord ? async clip=>{
+                  const word=lastHighlightedWord;
+                  await localWordClip(storageKey,audioKey(word.location,word.gapIndex),clip);
+                  setClipVersion(v=>v+1);
+                  flashBanner(ar.mushaf.deviceOnly);
+                }:undefined}
+                location={lastHighlightedWord?.location??''}
+                gapIndex={lastHighlightedWord?.gapIndex}
+                choose={()=>{setListening(false);reference.stop();setPickVoice(true);flashBanner(ar.flow.targetVoice)}}
+                stopPlayback={stopAllAudio}
+                notify={flashBanner}
+                onSaved={(loc,url,gap) => setWordCorrections(prev=>new Map(prev).set(audioKey(loc,gap),url))}
+              />
+              {lastHighlightedWord && wordCorrections.has(audioKey(lastHighlightedWord.location,lastHighlightedWord.gapIndex)) && (
                 <button
                   type="button"
-                  onClick={() => void togglePlayWordCorrection(lastHighlightedWord.location)}
-                  className="rounded-lg border border-emerald-600 bg-emerald-50 px-2 py-1.5 text-xs font-bold text-emerald-900"
+                  onClick={() => void togglePlayWordCorrection(lastHighlightedWord.location,lastHighlightedWord.gapIndex)}
+                  className="tool-play rounded-lg border border-emerald-600 bg-emerald-50 px-2 py-1.5 text-xs font-bold text-emerald-900"
                   title={ar.mushaf.playTeacherWord}
                 >
                   {playingWordLoc === lastHighlightedWord.location ? '⏸' : '🔊'}
                 </button>
               )}
-            </div>
-          )}
-
-          {/* Record button on main Mushaf page (creates & segments a recitation session from any page) */}
-          {editable && !sessionId && (
-            <QuickMushafRecorder
-              currentPage={page}
-              isGuest={isGuest}
-              contacts={contacts}
-            />
-          )}
-
-          {/* Save button in bottom toolbar when signed in and there are unsaved marks */}
-          {editable && !isGuest && unsavedCount > 0 && (
-            <button
-              type="button"
-              disabled={savingAll}
-              onClick={() => void handleSaveMarks()}
-              className="btn-primary px-3 py-1.5 text-xs"
-            >
-              {savingAll
-                ? ar.mushaf.saving
-                : `${sessionId ? ar.mushaf.saveSession : ar.mushaf.saveMarks} (${toAr(unsavedCount)})`}
-            </button>
-          )}
-
-          {busy && <span className="text-xs text-ink/50">{ar.mushaf.saving}</span>}
-        </div>
-      </nav>
-
-      {/* Unsaved marks confirmation dialog before leaving */}
-      {leavePromptTarget && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-          onClick={() => setLeavePromptTarget(null)}
-        >
-          <div className="card w-full max-w-md space-y-4" onClick={(e) => e.stopPropagation()}>
-            <p className="text-sm font-bold text-gold-dark">{ar.mushaf.unsavedLeavePrompt}</p>
-            <div className="flex flex-wrap justify-end gap-2">
-              <button
-                type="button"
-                disabled={savingAll}
-                onClick={async () => {
-                  const target = leavePromptTarget;
-                  const ok = await handleSaveMarks();
-                  if (ok && target) {
-                    setLeavePromptTarget(null);
-                    router.push(target);
-                  }
-                }}
-                className="btn-primary px-4 py-2 text-xs"
-              >
-                {ar.mushaf.saveAndLeave}
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const target = leavePromptTarget;
-                  await clearSessionMarkChanges(storageKey);
-                  setUnsavedCount(0);
-                  setLeavePromptTarget(null);
-                  if (target) router.push(target);
-                }}
-                className="btn-secondary px-4 py-2 text-xs text-danger"
-              >
-                {ar.mushaf.discardAndLeave}
-              </button>
-              <button
-                type="button"
-                onClick={() => setLeavePromptTarget(null)}
-                className="btn-secondary px-4 py-2 text-xs"
-              >
-                {ar.mushaf.stayHere}
-              </button>
-            </div>
-          </div>
-        </div>
+            </>
+          )} />
       )}
 
+      {moreToolsOpen && (
+        <CorrectionToolOptions tools={extraTools} onSelect={pickTool} close={() => setMoreToolsOpen(false)}
+          toolbar={sessionId ? sessionToolbars : undefined} />
+      )}
+      {tajweedOpen && (
+        <TajweedPicker
+          owner={storageKey.split(':')[1] ?? storageKey}
+          general={()=>{
+            const type=types.find(t=>t.code==='tajweed');
+            if (type) selectTool(type.id, null);
+            setTajweedOpen(false);
+          }}
+          options={subtypes.filter(t=>typeById.get(t.error_type_id)?.code!=='harakat_errors')}
+          close={() => setTajweedOpen(false)}
+          select={(t) => {
+            selectTool(t.error_type_id, t.id);
+            setTajweedOpen(false);
+            flashBanner(t.name_ar);
+          }}
+          advanced={() => {
+            setTajweedOpen(false);
+            setAdvancedOpen(true);
+            setAdvancedTypeId(types.find((t) => t.code === 'tajweed')?.id ?? null);
+          }}
+        />
+      )}
       {advancedOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={ar.mushaf.errorPalette.more}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-2 sm:items-center sm:p-4"
-          onClick={() => setAdvancedOpen(false)}
-        >
-          <div
-            className="card max-h-[82dvh] w-full max-w-2xl overflow-y-auto space-y-4"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="font-bold text-gold-dark">{ar.mushaf.errorPalette.more}</h2>
-              <button
-                type="button"
-                onClick={() => setAdvancedOpen(false)}
-                className="btn-secondary px-3 py-1 text-xs"
-              >
-                {ar.mushaf.close}
-              </button>
-            </div>
+        <Sheet title={ar.mushaf.advancedErrors} onClose={() => setAdvancedOpen(false)}>
+          <div className="flex flex-wrap gap-2">
+            {orderedTypes
+              .filter((type) => subtypes.some((subtype) => subtype.error_type_id === type.id))
+              .map((type) => (
+                <button
+                  key={type.id}
+                  type="button"
+                  aria-pressed={advancedTypeId === type.id}
+                  onClick={() => setAdvancedTypeId(type.id)}
+                  className="flex items-center gap-1.5 rounded-xl border border-sand bg-white px-3 py-2 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-amber-brand"
+                >
+                  <span className="block h-3 w-3 rounded-full" style={{ background: type.color_hex }} />
+                  {type.name_ar}
+                </button>
+              ))}
+          </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              {palette.shortcuts.map(choice => (
+          {advancedTypeId && (
+            <div className="grid gap-2 sm:grid-cols-2">
+              {subtypes
+                .filter((subtype) => subtype.error_type_id === advancedTypeId)
+                .map((subtype) => (
+                  <button
+                    key={subtype.id}
+                    type="button"
+                    onClick={() => {
+                      selectTool(subtype.error_type_id, subtype.id);
+                      setAdvancedOpen(false);
+                    }}
+                    className="rounded-xl border border-sand bg-white px-3 py-3 text-start text-sm font-bold text-ink transition active:scale-[0.98] hover:border-amber-brand"
+                  >
+                    {subtype.name_ar}
+                  </button>
+                ))}
+            </div>
+          )}
+        </Sheet>
+      )}
+
+      {gapWord && additionId && <Sheet title={ar.flow.addition+' · '+gapWord.text} onClose={()=>setGapWord(null)}>
+        {sessionId && (rowsByLoc.get(gapWord.location)??[]).filter(r=>!r.readonly && r.gapIndex!=null).map(r=>
+          <div key={r.id} className="flex items-center justify-between gap-2 text-sm">
+            <button className="btn-secondary" onClick={()=>{
+              setLastHighlightedWord({...gapWord,gapIndex:r.gapIndex!});setGapWord(null)
+            }}>{ar.flow.chooseVoice} · {r.gapIndex===0?ar.flow.beforeWord:ar.flow.beforeLetter+' '+toArabicDigits(r.gapIndex!+1)}</button>
+            {wordCorrections.has(audioKey(r.location,r.gapIndex)) &&
+              <button className="text-danger" onClick={async()=>{
+                if(!confirm(ar.flow.confirm))return;
+                const result=await deleteWordCorrection(sessionId,r.location,r.gapIndex!);
+                if(result.error)return flashBanner(result.error);
+                setWordCorrections(prev=>{const next=new Map(prev);next.delete(audioKey(r.location,r.gapIndex));return next});
+              }}>{ar.flow.removeClip}</button>}
+          </div>)}
+        <GapPicker text={gapWord.text} marks={(rowsByLoc.get(gapWord.location)??[]).filter(r=>r.gapIndex!=null)}
+          save={(gap,note)=>{
+            enqueue(()=>sessionMark(rowsRef.current,gapWord.location,additionId,null,null,gap,note));
+            setGapWord(null);
+          }}/>
+      </Sheet>}
+      {modal && modalWordColors && (
+        <Sheet title={modal.text} onClose={() => setModal(null)}>
+          {sessionId && <button className="btn-secondary" onClick={()=>{
+            setLastHighlightedWord(modal);setModal(null);
+          }}>{ar.flow.chooseVoice}</button>}
+          {sessionId && wordCorrections.has(modal.location) && <button className="btn-secondary text-danger" onClick={async()=>{
+            if(!confirm(ar.flow.confirm))return;
+            const result=await deleteWordCorrection(sessionId,modal.location,null);
+            if(result.error)return flashBanner(result.error);
+            setWordCorrections(prev=>{const next=new Map(prev);next.delete(modal.location);return next});
+          }}>{ar.flow.removeClip}</button>}
+          {sessionId && [...new Map(rowsByLoc.get(modal.location)?.filter(r=>!r.readonly).map(r=>[r.id,r])).values()].map(r=>
+            <button key={r.id} className="btn-secondary text-sm" onClick={()=>enqueue(()=>({location:r.location,removeIds:[r.id],insert:null}))}>
+              {ar.flow.erase} · {typeById.get(r.typeId)?.name_ar} {subtypes.find(t=>t.id===r.subtypeId)?.name_ar}
+              {r.note && ' · '+r.note}
+            </button>)}
+          {rowsByLoc.get(modal.location)?.some(r=>r.historical) &&
+            <button className="btn-secondary w-full" onClick={()=>{setDetail(modal.location);setModal(null)}}>
+              {ar.flow.prior}
+            </button>}
+          <div
+            className="flex flex-wrap items-start justify-center gap-2 py-2 font-quran text-3xl"
+            dir="rtl"
+            style={{ fontFamily: 'var(--font-quran), serif' }}
+          >
+            {modalClusters.map((cl, i) => {
+              const letterMark = modalLetterMarks.get(i);
+              return (
+                <span key={i} className="flex flex-col items-center gap-0.5">
+                  <button
+                    type="button"
+                    disabled={!editable}
+                    aria-pressed={!!letterMark}
+                    onClick={() => {
+                      if (modalTool === null) return;
+                      enqueue(() =>
+                        (sessionId || personal) && modalTool!=='erase'
+                          ? sessionMark(rowsRef.current,modal.location,modalTool,modalSubtype,i)
+                          : planLetter(rowsRef.current, modal.location, i, modalTool, modalSubtype),
+                      );
+                    }}
+                    className="rounded-xl border-2 border-sand bg-white px-2 py-1 leading-loose transition active:scale-95 disabled:opacity-60 aria-pressed:border-amber-brand"
+                    style={{ color: modalWordColors.letters.get(i) ?? modalWordColors.word ?? undefined }}
+                  >
+                    {cl}
+                  </button>
+                  {letterMark && (
+                    <span
+                      className="text-[10px] font-bold leading-none"
+                      style={{ color: colorOf(letterMark.typeId, letterMark.subtypeId) }}
+                    >
+                      {(letterMark.subtypeId === null ? undefined : subtypeById.get(letterMark.subtypeId)?.name_ar)
+                        ?? typeById.get(letterMark.typeId)?.name_ar}
+                    </span>
+                  )}
+                </span>
+              );
+            })}
+          </div>
+          <p
+            className={`text-center text-xs${modalTool === null ? ' font-bold' : ' text-ink/60'}`}
+            style={modalTool === null ? { color: '#b45309' } : undefined}
+          >
+            {modalTool === null ? ar.mushaf.chooseKindFirst : ar.mushaf.letterHint}
+          </p>
+
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            {palette.categories.map(choice => (
+              <button
+                key={choice.typeId}
+                type="button"
+                disabled={!editable}
+                aria-pressed={!activeLetterShortcut && modalTool === choice.typeId}
+                onClick={() => chooseLetterError(choice.typeId, choice.subtypeId)}
+                className="flex items-center gap-1.5 rounded-lg border border-sand bg-white px-2 py-1 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-gold-dark"
+              >
+                <span className="h-3 w-3 rounded-full" style={{ background: choice.color }} />
+                {choice.label}
+              </button>
+            ))}
+          </div>
+          <details open={activeLetterShortcut || undefined} className="text-center">
+            <summary className="cursor-pointer text-xs font-bold text-gold-dark">{ar.mushaf.errorPalette.more}</summary>
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+              {letterShortcuts.map(choice => (
                 <button
                   key={choice.code}
                   type="button"
-                  aria-pressed={tool === choice.typeId && subtypeId === choice.subtypeId}
-                  className="flex min-h-11 items-center gap-2 rounded-lg border border-sand px-3 py-2 text-start font-bold text-gold-dark"
-                  onClick={() => {
-                    setTool(choice.typeId);
-                    setSubtypeId(choice.subtypeId);
-                    setAdvancedOpen(false);
-                  }}
-                >
-                  <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: choice.color }} />
-                  {choice.label}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className="btn-secondary text-xs"
-              aria-expanded={showAdvanced}
-              onClick={() => setShowAdvanced(!showAdvanced)}
-            >
-              {ar.mushaf.advancedErrors}
-            </button>
-            {showAdvanced && (
-              <div className="space-y-3">
-                <div className="flex flex-wrap gap-2">
-                  {orderedTypes
-                    .filter((type) => subtypes.some((subtype) => subtype.error_type_id === type.id))
-                    .map((type) => (
-                      <button
-                        key={type.id}
-                        type="button"
-                        aria-pressed={advancedTypeId === type.id}
-                        onClick={() => setAdvancedTypeId(type.id)}
-                        className="flex items-center gap-1.5 rounded-xl border border-sand bg-white px-3 py-2 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-amber-brand"
-                      >
-                        <span className="block h-3 w-3 rounded-full" style={{ background: colorOf(type.id) }} />
-                        {type.name_ar}
-                      </button>
-                    ))}
-                </div>
-
-                {advancedTypeId && (
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {subtypes
-                      .filter((subtype) => subtype.error_type_id === advancedTypeId)
-                      .map((subtype) => (
-                        <button
-                          key={subtype.id}
-                          type="button"
-                          onClick={() => {
-                            setTool(subtype.error_type_id);
-                            setSubtypeId(subtype.id);
-                            setAdvancedOpen(false);
-                          }}
-                          className="rounded-xl border border-sand bg-white px-3 py-3 text-start text-sm font-bold text-ink transition active:scale-[0.98] hover:border-amber-brand"
-                        >
-                          {subtype.name_ar}
-                        </button>
-                      ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {modal && modalWordColors && (
-        <div role="dialog" aria-modal="true" aria-label={modal.text} className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setModal(null)}>
-          <div className="card max-h-[90dvh] w-full max-w-2xl space-y-4 overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <h2 className="font-quran text-xl font-bold text-gold-dark">{modal.text}</h2>
-              <button type="button" onClick={() => setModal(null)} className="btn-secondary px-3 py-1 text-xs">
-                {ar.mushaf.close}
-              </button>
-            </div>
-            <div className="flex flex-wrap items-start justify-center gap-2 py-2 font-quran text-3xl" dir="rtl" style={{ fontFamily: 'var(--font-quran), serif' }}>
-              {modalClusters.map((cl, i) => {
-                const letterMark = modalLetterMarks.get(i);
-                return (
-                  <span key={i} className="flex flex-col items-center gap-0.5">
-                    <button
-                      type="button"
-                      disabled={!editable}
-                      aria-pressed={!!letterMark}
-                      onClick={() => {
-                        if (modalTool === null) return;
-                        enqueue(() => planLetter(rowsRef.current, modal.location, i, modalTool, modalSubtype));
-                      }}
-                      className="rounded-xl border-2 border-sand bg-white px-2 py-1 leading-loose transition active:scale-95 disabled:opacity-60 aria-pressed:border-amber-brand"
-                      style={{ color: modalWordColors.letters.get(i) ?? modalWordColors.word ?? undefined }}
-                    >
-                      {cl}
-                    </button>
-                    {letterMark && (
-                      <span className="text-[10px] font-bold leading-none" style={{ color: colorOf(letterMark.typeId, letterMark.subtypeId) }}>
-                        {(letterMark.subtypeId === null ? undefined : subtypeById.get(letterMark.subtypeId)?.name_ar)
-                        ?? typeById.get(letterMark.typeId)?.name_ar}
-                      </span>
-                    )}
-                  </span>
-                );
-              })}
-            </div>
-            <p
-              className={`text-center text-xs${modalTool === null ? ' font-bold' : ' text-ink/60'}`}
-              style={modalTool === null ? { color: '#b45309' } : undefined}
-            >
-              {modalTool === null ? ar.mushaf.chooseKindFirst : ar.mushaf.letterHint}
-            </p>
-
-            <div className="flex flex-wrap items-center justify-center gap-1.5">
-              {palette.categories.map(choice => (
-                <button
-                  key={choice.typeId}
-                  type="button"
                   disabled={!editable}
-                  aria-pressed={!activeLetterShortcut && modalTool === choice.typeId}
+                  aria-pressed={modalTool === choice.typeId && modalSubtype === choice.subtypeId}
                   onClick={() => chooseLetterError(choice.typeId, choice.subtypeId)}
                   className="flex items-center gap-1.5 rounded-lg border border-sand bg-white px-2 py-1 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-gold-dark"
                 >
@@ -1290,44 +1131,35 @@ export function MushafView(props: Props) {
                   {choice.label}
                 </button>
               ))}
-            </div>
-            <details open={activeLetterShortcut || undefined} className="text-center">
-              <summary className="cursor-pointer text-xs font-bold text-gold-dark">{ar.mushaf.errorPalette.more}</summary>
-              <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
-                {letterShortcuts.map(choice => (
-                  <button
-                    key={choice.code}
-                    type="button"
-                    disabled={!editable}
-                    aria-pressed={modalTool === choice.typeId && modalSubtype === choice.subtypeId}
-                    onClick={() => chooseLetterError(choice.typeId, choice.subtypeId)}
-                    className="flex items-center gap-1.5 rounded-lg border border-sand bg-white px-2 py-1 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-gold-dark"
-                  >
-                    <span className="h-3 w-3 rounded-full" style={{ background: choice.color }} />
-                    {choice.label}
-                  </button>
-                ))}
-              </div>
-              {modalTool !== null && subtypes.some((subtype) => subtype.error_type_id === modalTool) && (
-                <select
-                  aria-label={ar.mushaf.advancedErrors}
-                  value={modalSubtype ?? ''}
-                  onChange={(e) => setModalSubtype(e.target.value ? Number(e.target.value) : null)}
-                  className="field-input mx-auto w-auto py-1 text-xs"
-                >
-                  <option value="">{ar.mushaf.anySubtype}</option>
-                  {subtypes
-                    .filter((s) => s.error_type_id === modalTool)
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name_ar}
-                      </option>
-                    ))}
-                </select>
+              {additionId !== undefined && (
+                <button type="button" className="btn-secondary text-xs" onClick={() => {
+                  setGapWord(modal);
+                  setModal(null);
+                }}>
+                  {ar.flow.addition}
+                </button>
               )}
-            </details>
-          </div>
-        </div>
+            </div>
+            {modalTool !== null && subtypes.some((subtype) => subtype.error_type_id === modalTool) && (
+              <select
+                aria-label={ar.mushaf.advancedErrors}
+                value={modalSubtype ?? ''}
+                onChange={(e) => setModalSubtype(e.target.value ? Number(e.target.value) : null)}
+                className="field-input mx-auto w-auto py-1 text-xs"
+              >
+                <option value="">{ar.mushaf.anySubtype}</option>
+                {subtypes
+                  .filter((s) => s.error_type_id === modalTool)
+                  .map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name_ar}
+                    </option>
+                  ))}
+              </select>
+            )}
+          </details>
+          {referenceButtons(modal.location)}
+        </Sheet>
       )}
     </div>
   );

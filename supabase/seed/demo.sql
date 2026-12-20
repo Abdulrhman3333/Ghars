@@ -1,4 +1,4 @@
--- Demo data for illustrating the platform (~15 students + teachers + examiner).
+-- Demo profiles, correctors and recitation sessions.
 -- Idempotent: running it again does nothing (it skips if demo users exist).
 -- All demo accounts share the password 'GharsDemo#2026' (they are demo-only; admin also sees their names).
 -- Run as postgres / Supabase SQL editor. States are set by direct owner writes (bypass RLS as owner),
@@ -69,88 +69,9 @@ begin
     raise exception 'demo seed: profiles were not created (trigger)';
   end if;
 
-  -- roles: examiner for the demo committee member
-  insert into public.user_roles (user_id, role, granted_by) values (ex, 'examiner', t1)
-    on conflict do nothing;
-
-  -- ============ certification lineage (derived from PASSED attempts) ============
-  -- T1 holds juz' 1-3; T2 holds 1-2 — via completed pass exams
-  insert into public.progress (student_id, juz_number, state) values (t1, 1, 'passed'), (t1, 2, 'passed'), (t1, 3, 'passed'), (t2, 1, 'passed'), (t2, 2, 'passed')
-    on conflict (student_id, juz_number) do nothing;
-
-  -- exams join their progress row: exams.progress_id is NOT NULL
-  insert into public.exams (progress_id, student_id, juz_number, nominated_by, examiner_id, state, result, scheduled_at, meeting_url, completed_at)
-  select p.id, p.student_id, p.juz_number, v.nom, ex, 'completed', 'pass', v.t - interval '30 days', 'https://meet.google.com/demo', v.t
-  from (values
-    (t1::uuid, 1::int, t1::uuid, now() - interval '200 days'),
-    (t1, 2, t1, now() - interval '160 days'),
-    (t1, 3, t1, now() - interval '120 days'),
-    (t2, 1, t1, now() - interval '150 days'),
-    (t2, 2, t1, now() - interval '110 days')
-  ) as v(student, juz, nom, t)
-  join public.progress p on p.student_id = v.student and p.juz_number = v.juz
+  insert into public.user_roles (user_id, role, granted_by)
+  values (ex, 'corrector', t1), (t1, 'corrector', t1), (t2, 'corrector', t1)
   on conflict do nothing;
-
-  -- students who already passed (they demo the tree + the derived teacher status)
-  insert into public.progress (student_id, juz_number, state) values (s8, 1, 'passed'), (s9, 1, 'passed'), (s9, 2, 'passed')
-    on conflict (student_id, juz_number) do nothing;
-  insert into public.exams (progress_id, student_id, juz_number, nominated_by, examiner_id, state, result, scheduled_at, meeting_url, completed_at)
-  select p.id, p.student_id, p.juz_number, v.nom, ex, 'completed', 'pass', v.t - interval '30 days', 'https://meet.google.com/demo', v.t
-  from (values
-    (s8::uuid, 1::int, t1::uuid, now() - interval '40 days'),
-    (s9, 1, t1, now() - interval '70 days'),
-    (s9, 2, t2, now() - interval '35 days')
-  ) as v(student, juz, nom, t)
-  join public.progress p on p.student_id = v.student and p.juz_number = v.juz
-  on conflict do nothing;
-
-  -- ============ current learning rows ============
-  -- x01..x04 studying ج 1 under T1
-  insert into public.progress (student_id, teacher_id, juz_number, state) values
-    ((select id from public.users where email='demo-x01@ghars-demo.local'), t1, 1, 'in_progress'),
-    ((select id from public.users where email='demo-x02@ghars-demo.local'), t1, 1, 'in_progress'),
-    ((select id from public.users where email='demo-x03@ghars-demo.local'), t1, 1, 'in_progress'),
-    ((select id from public.users where email='demo-x04@ghars-demo.local'), t2, 1, 'in_progress'),
-    -- x05: ج 2 under T2 (passed ج1 with T1, certified)
-    (s8,  t2, 2, 'in_progress'),
-    -- x10, x11 studying ج 1 under S9 (a student-turned-teacher → depth 2 in the tree)
-    (v_s10, s9, 1, 'in_progress'),
-    ((select id from public.users where email='demo-x11@ghars-demo.local'), s9, 1, 'in_progress'),
-    -- x12: failed ج1 exam, resumed
-    (v_s12, t1, 1, 'in_progress'),
-    -- x13: passed ج1 (deep lineage: T1 → S9 → x13)
-    ((select id from public.users where email='demo-x13@ghars-demo.local'), null, 1, 'passed'),
-    -- x14, x15: brand new, no teacher yet (auto-assign demo)
-    ((select id from public.users where email='demo-x14@ghars-demo.local'), null, 1, 'in_progress'),
-    ((select id from public.users where email='demo-x15@ghars-demo.local'), null, 1, 'in_progress')
-  on conflict (student_id, juz_number) do nothing;
-
-  select id into v_s13 from public.users where email='demo-x13@ghars-demo.local';
-  insert into public.exams (progress_id, student_id, juz_number, nominated_by, examiner_id, state, result, scheduled_at, meeting_url, completed_at)
-  select p.id, p.student_id, p.juz_number, s9, ex, 'completed', 'pass', now() - interval '40 days', 'https://meet.google.com/demo', now() - interval '10 days'
-  from public.progress p where p.student_id = v_s13 and p.juz_number = 1
-  on conflict do nothing;
-
-  -- ============ open nominations / scheduled exam (committee queue demo) ============
-  -- fresh rows; no upsert — progress transitions for existing rows would need the cascade flag
-  insert into public.progress (student_id, teacher_id, juz_number, state) values (v_s6, t1, 1, 'nominated'), (v_s7, t1, 1, 'exam_scheduled')
-    on conflict (student_id, juz_number) do nothing;
-  insert into public.exams (progress_id, student_id, juz_number, nominated_by, state, created_at)
-  select p.id, p.student_id, p.juz_number, t1, 'nominated', now() - interval '2 days'
-  from public.progress p where p.student_id = v_s6 and p.juz_number = 1
-  on conflict do nothing;
-  e := (select id from public.progress p where p.student_id = v_s7 and p.juz_number = 1);
-  insert into public.exams (progress_id, student_id, juz_number, nominated_by, examiner_id, state, scheduled_at, meeting_url, created_at)
-  select p.id, p.student_id, p.juz_number, t1, ex, 'scheduled', now() + interval '3 days', 'https://meet.google.com/demo-exam', now() - interval '3 days'
-  from public.progress p where p.student_id = v_s7 and p.juz_number = 1
-  on conflict do nothing;
-
-  -- failed exam record for x12 (joined to his resumed juz 1 progress row)
-  insert into public.exams (progress_id, student_id, juz_number, nominated_by, examiner_id, state, result, scheduled_at, meeting_url, completed_at, notes)
-  select p.id, p.student_id, p.juz_number, t1, ex, 'completed', 'fail', now() - interval '35 days', 'https://meet.google.com/demo', now() - interval '5 days', 'يحتاج مراجعة مخرج الضاد والميم الساكنة.'
-  from public.progress p where p.student_id = v_s12 and p.juz_number = 1
-  on conflict do nothing;
-
   -- ============ recitation sessions (accepted, with error marks) ============
   select id into v_talq from public.error_types where code = 'talqeen';
   select id into v_taj  from public.error_types where code = 'tajweed';
@@ -198,7 +119,5 @@ begin
     (t1, v_s10, 'مرحبًا بك في غرس! نُعيّنتُ لك لأجل الأول. متى تناسبك جلسة أولى؟', now() - interval '3 hours', null);
 
   -- ============ notifications ============
-  perform public.notify(t1, 'student_assigned', jsonb_build_object('juz_number', 1));
-  perform public.notify(v_s7, 'exam_scheduled', jsonb_build_object('juz_number', 1));
   perform public.notify(s8, 'session_received', jsonb_build_object('session_id', sess));
 end $demo$;

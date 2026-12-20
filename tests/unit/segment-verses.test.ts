@@ -107,4 +107,32 @@ describe('verse segmentation middle-of-page & multi-page alignment', () => {
     const flatPages = windows.flat();
     expect(flatPages).toContain(595);
   });
+
+  it('never jumps from Surah Abasa 80:1 ("عبس وتولى") to 80:21 ("أماته فأقبره") on trailing noise or a misheard word', () => {
+    const page585Abasa = [
+      { verseKey: '80:1', surahNumber: 80, ayahNumber: 1, text: 'عَبَسَ وَتَوَلَّىٰ' },
+      { verseKey: '80:2', surahNumber: 80, ayahNumber: 2, text: 'أَن جَآءَهُ ٱلْأَعْمَىٰ' },
+      { verseKey: '80:3', surahNumber: 80, ayahNumber: 3, text: 'وَمَا يُدْرِيكَ لَعَلَّهُۥ يَزَّكَّىٰٓ' },
+      { verseKey: '80:20', surahNumber: 80, ayahNumber: 20, text: 'ثُمَّ ٱلسَّبِيلَ يَسَّرَهُۥ' },
+      { verseKey: '80:21', surahNumber: 80, ayahNumber: 21, text: 'ثُمَّ أَمَاتَهُۥ فَأَقْبَرَهُۥ' },
+    ].map((a) => {
+      const normText = normalizeArabic(a.text);
+      return {
+        ...a,
+        normText,
+        normWords: normText.split(' ').filter(Boolean),
+      };
+    });
+
+    // User recites 80:1 ("عبس وتولى") and 80:2 ("أن جاءه الأعمى"), followed by a stray misheard/hallucinated word ("فأقبره")
+    const spoken = [
+      ...estimateWordTimesInIsland(['عَبَسَ', 'وَتَوَلَّىٰ'], 0.2, 2.0, [], 0),
+      ...estimateWordTimesInIsland(['أَن', 'جَاءَهُ', 'الْأَعْمَىٰ'], 2.3, 4.8, [], 1),
+      ...estimateWordTimesInIsland(['فَأَقْبَرَهُ'], 5.2, 6.0, [], 2),
+    ];
+
+    const segments = matchRecitedVersesFromAsr(spoken, page585Abasa, 6.5);
+    expect(segments.map((s) => s.verseKey)).toEqual(['80:1', '80:2']);
+    expect(segments.map((s) => s.verseKey)).not.toContain('80:21');
+  });
 });

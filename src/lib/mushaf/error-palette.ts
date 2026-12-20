@@ -39,6 +39,8 @@ const shortcuts = [
 ] as const;
 
 export type ErrorChoice = { label: string; color: string; typeId: number; subtypeId: number | null };
+export type ErrorShortcutCode = (typeof shortcuts)[number][0];
+export const errorShortcutCodes: readonly string[] = shortcuts.map(([code]) => code);
 
 export function errorPalette(types: ErrorType[], subtypes: ErrorSubtype[]) {
   function resolve(code: string, label: string, subtypeCode?: string, requireSubtype = true): ErrorChoice | undefined {

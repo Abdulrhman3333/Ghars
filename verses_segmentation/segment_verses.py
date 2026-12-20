@@ -415,18 +415,20 @@ def match_recited_verses_on_page(
     page_ayahs: List[Dict],
 ) -> List[Dict]:
     """
+    ANTI-HALLUCINATION SEQUENTIAL VERSE ALIGNMENT:
     Automatically finds which verse on the Mushaf page the user started reciting from,
-    which consecutive verses were recited, and maps the exact ASR word range (and timestamps)
-    to each verse.
+    advances sequentially verse-by-verse, and forbids jumping to a distant verse on a single
+    hallucinated/mispronounced word (requiring a 3-consecutive-word anchor for non-sequential jumps).
     """
-    if not asr_words:
+    if not asr_words or not page_ayahs:
         return []
 
-    # Prepare normalized word lists for each Ayah on the page
     ayah_entries = []
     for idx, ayah in enumerate(page_ayahs):
         norm_text = normalize_arabic(ayah["text"])
         words = [w for w in norm_text.split() if w]
+        if not words:
+            continue
         ayah_entries.append(
             {
                 "page_index": idx,
@@ -441,163 +443,152 @@ def match_recited_verses_on_page(
             }
         )
 
-    recited_norm_words = [w["norm"] for w in asr_words]
-    recited_full_norm = " ".join(recited_norm_words)
+    if not ayah_entries:
+        return []
 
-    # Optional: strip leading Isti'adha / Basmala if the user recited them before the verse
-    # unless the verse itself is Al-Fatiha 1
+    recited_norm_words = [w["norm"] for w in asr_words]
     basmala_words = ["بسم", "الله", "الرحمن", "الرحيم"]
     istiadha_words = ["اعوذ", "بالله", "من", "الشيطان", "الرجيم"]
+    has_fatiha_1 = any(a["surah_number"] == 1 and a["ayah_number"] == 1 for a in ayah_entries)
+    prefixes = (istiadha_words,) if has_fatiha_1 else (istiadha_words, basmala_words)
 
     start_word_offset = 0
-    for prefix in (istiadha_words, basmala_words):
-        if len(recited_norm_words) - start_word_offset > len(prefix):
+    for prefix in prefixes:
+        if len(recited_norm_words) - start_word_offset >= len(prefix):
             candidate = " ".join(recited_norm_words[start_word_offset : start_word_offset + len(prefix)])
-            if fuzz.ratio(candidate, " ".join(prefix)) >= 75:
+            if fuzz.ratio(candidate, " ".join(prefix)) >= 74:
                 start_word_offset += len(prefix)
 
     active_asr_words = asr_words[start_word_offset:]
-    active_norm_words = [w["norm"] for w in active_asr_words]
-    active_full_str = " ".join(active_norm_words)
+    spoken_norms = [w["norm"] for w in active_asr_words]
+    n_spoken = len(active_asr_words)
+    if n_spoken == 0:
+        return []
 
-    # Step 1: Find the best matching contiguous span of Ayahs [start_ayah_idx .. end_ayah_idx] on the page(s)
-    # Also check if a single leading/trailing noise word (e.g., mic click hallucination) improves the first/last word match.
-    n_ayahs = len(ayah_entries)
-    best_score = -1.0
-    best_span = (0, 0)
-    best_word_slice = (0, len(active_asr_words))
+    def best_consume_for_ayah(w_start: int, ayah_entry: Dict) -> Tuple[float, int]:
+        target_words = ayah_entry["norm_words"]
+        target_str = ayah_entry["norm_text"]
+        n_t = len(target_words)
+        if n_t == 0 or w_start >= n_spoken:
+            return 0.0, w_start
 
-    max_lead_trim = 1 if len(active_asr_words) >= 4 else 0
-    for lead_trim in range(max_lead_trim + 1):
-        sub_norm_words = active_norm_words[lead_trim:]
-        sub_full_str = " ".join(sub_norm_words)
-        if not sub_norm_words:
+        min_take = max(1, int(n_t * 0.5))
+        max_take = min(n_spoken - w_start, max(n_t + 3, int(n_t * 1.6)))
+        if max_take < 1:
+            return 0.0, w_start
+
+        best_structural = -1e9
+        best_end = w_start + 1
+
+        for take in range(min_take, max_take + 1):
+            w_end = w_start + take
+            seg_words = spoken_norms[w_start:w_end]
+            seg_str = " ".join(seg_words)
+            s = verse_segment_score(
+                seg_words=seg_words,
+                seg_str=seg_str,
+                target_words=target_words,
+                target_str=target_str,
+                asr_words=active_asr_words,
+                prev_word_idx=w_start,
+                end_word_idx=w_end,
+                is_last_verse=(w_end == n_spoken),
+            )
+            if s > best_structural:
+                best_structural = s
+                best_end = w_end
+
+        chosen_words = spoken_norms[w_start:best_end]
+        chosen_str = " ".join(chosen_words)
+        lexical_sim = fuzz.ratio(chosen_str, target_str)
+        first_w_sim = fuzz.ratio(chosen_words[0], target_words[0]) if chosen_words and target_words else 0.0
+        last_w_sim = fuzz.ratio(chosen_words[-1], target_words[-1]) if chosen_words and target_words else 0.0
+        combined = (
+            0.68 * lexical_sim
+            + 0.16 * first_w_sim
+            + 0.16 * last_w_sim
+            - abs(len(chosen_words) - n_t) * 7.5
+        )
+        return max(0.0, min(100.0, max(lexical_sim * 0.92, combined))), best_end
+
+    def has_strong_anchor_for_jump(w_start: int, ayah_entry: Dict) -> bool:
+        t_words = ayah_entry["norm_words"]
+        rem = n_spoken - w_start
+        if len(t_words) >= 3:
+            if rem < 3:
+                return False
+            sims = [fuzz.ratio(spoken_norms[w_start + k], t_words[k]) for k in range(3)]
+            return min(sims) >= 78 and (sum(sims) / 3.0) >= 85
+        elif len(t_words) == 2:
+            if rem < 2:
+                return False
+            s0 = fuzz.ratio(spoken_norms[w_start], t_words[0])
+            s1 = fuzz.ratio(spoken_norms[w_start + 1], t_words[1])
+            return s0 >= 88 and s1 >= 88
+        return False
+
+    best_init_score = -1.0
+    v_cursor: Optional[int] = None
+    w_cursor = 0
+    max_lead_skip = 1 if n_spoken >= 3 else 0
+
+    for w_try in range(max_lead_skip + 1):
+        for idx, entry in enumerate(ayah_entries):
+            sc, _ = best_consume_for_ayah(w_try, entry)
+            adj = sc - (w_try * 4.0)
+            if adj > best_init_score:
+                best_init_score = adj
+                v_cursor = idx
+                w_cursor = w_try
+
+    if v_cursor is None or best_init_score < 58.0:
+        return []
+
+    segmented_verses: List[Dict] = []
+
+    while w_cursor < n_spoken and v_cursor < len(ayah_entries):
+        curr_ayah = ayah_entries[v_cursor]
+        score_curr, w_end_curr = best_consume_for_ayah(w_cursor, curr_ayah)
+
+        if score_curr >= 60.0 and w_end_curr > w_cursor:
+            verse_asr = active_asr_words[w_cursor:w_end_curr]
+            seg_norm = " ".join(w["norm"] for w in verse_asr)
+            raw_sim = fuzz.ratio(seg_norm, curr_ayah["norm_text"])
+            segmented_verses.append(
+                {
+                    **curr_ayah,
+                    "start_time": verse_asr[0]["start"],
+                    "end_time": verse_asr[-1]["end"],
+                    "asr_words": [w["word"] for w in verse_asr],
+                    "match_score": round(max(raw_sim, score_curr), 1),
+                }
+            )
+            w_cursor = w_end_curr
+            v_cursor += 1
             continue
 
-        for i in range(n_ayahs):
-            concat_words: List[str] = []
-            for j in range(i, n_ayahs):
-                concat_words.extend(ayah_entries[j]["norm_words"])
-                candidate_str = " ".join(concat_words)
-
-                # Compare candidate span with the recited string
-                sim = fuzz.ratio(sub_full_str, candidate_str)
-                first_w_sim = fuzz.ratio(sub_norm_words[0], concat_words[0]) if concat_words else 0.0
-                last_w_sim = fuzz.ratio(sub_norm_words[-1], concat_words[-1]) if concat_words else 0.0
-                len_ratio = min(len(sub_norm_words), len(concat_words)) / max(
-                    1, max(len(sub_norm_words), len(concat_words))
-                )
-                score = (
-                    sim * 0.72
-                    + first_w_sim * 0.10
-                    + last_w_sim * 0.06
-                    + (len_ratio * 100.0) * 0.12
-                    - (lead_trim * 2.5)
-                )
-
-                if score > best_score:
-                    best_score = score
-                    best_span = (i, j)
-                    best_word_slice = (lead_trim, len(active_asr_words))
-
-                # Stop extending if candidate has grown much longer than the recited audio
-                if len(concat_words) > len(sub_norm_words) * 2.2 + 6:
-                    break
-
-    active_asr_words = active_asr_words[best_word_slice[0] : best_word_slice[1]]
-    active_norm_words = [w["norm"] for w in active_asr_words]
-    start_ayah_idx, end_ayah_idx = best_span
-    selected_ayahs = ayah_entries[start_ayah_idx : end_ayah_idx + 1]
-
-    # Step 2: Use Dynamic Programming (sequence alignment) to partition `active_asr_words`
-    # across `selected_ayahs` so every verse gets its exact start and end word timestamps.
-    n_w = len(active_asr_words)
-    n_v = len(selected_ayahs)
-
-    if n_v == 1:
-        ayah = selected_ayahs[0]
-        return [
-            {
-                **ayah,
-                "start_time": active_asr_words[0]["start"],
-                "end_time": active_asr_words[-1]["end"],
-                "asr_words": [w["word"] for w in active_asr_words],
-                "match_score": round(best_score, 1),
-            }
-        ]
-
-    # dp[v][w] = max score aligning first v+1 verses using active_asr_words[:w]
-    dp = np.full((n_v, n_w + 1), -1e9, dtype=np.float64)
-    backtrack = np.zeros((n_v, n_w + 1), dtype=np.int32)
-
-    for w_end in range(1, n_w - (n_v - 1) + 1):
-        seg_str = " ".join(active_norm_words[:w_end])
-        dp[0][w_end] = verse_segment_score(
-            seg_words=active_norm_words[:w_end],
-            seg_str=seg_str,
-            target_words=selected_ayahs[0]["norm_words"],
-            target_str=selected_ayahs[0]["norm_text"],
-            asr_words=active_asr_words,
-            prev_word_idx=0,
-            end_word_idx=w_end,
-            is_last_verse=False,
-        )
-
-    for v in range(1, n_v):
-        w_min = v + 1
-        w_max = n_w - (n_v - 1 - v)
-        for w_end in range(w_min, w_max + 1):
-            if v == n_v - 1 and w_end != n_w:
+        if w_cursor + 1 < n_spoken:
+            score_skip1, w_end_skip1 = best_consume_for_ayah(w_cursor + 1, curr_ayah)
+            if score_skip1 >= 68.0 and w_end_skip1 > w_cursor + 1:
+                w_cursor += 1
                 continue
-            for w_prev in range(v, w_end):
-                if dp[v - 1][w_prev] <= -1e8:
-                    continue
-                seg_words = active_norm_words[w_prev:w_end]
-                seg_str = " ".join(seg_words)
-                s = verse_segment_score(
-                    seg_words=seg_words,
-                    seg_str=seg_str,
-                    target_words=selected_ayahs[v]["norm_words"],
-                    target_str=selected_ayahs[v]["norm_text"],
-                    asr_words=active_asr_words,
-                    prev_word_idx=w_prev,
-                    end_word_idx=w_end,
-                    is_last_verse=(v == n_v - 1),
-                )
-                total = dp[v - 1][w_prev] + s
-                if total > dp[v][w_end]:
-                    dp[v][w_end] = total
-                    backtrack[v][w_end] = w_prev
 
-    # Reconstruct optimal word split points
-    splits = [n_w]
-    curr_w = n_w
-    for v in range(n_v - 1, 0, -1):
-        prev_w = int(backtrack[v][curr_w])
-        splits.append(prev_w)
-        curr_w = prev_w
-    splits.append(0)
-    splits.reverse()
+        jumped_idx: Optional[int] = None
+        best_jump_sc = 82.0
+        for cand_idx, cand_ayah in enumerate(ayah_entries):
+            if cand_idx == v_cursor:
+                continue
+            if has_strong_anchor_for_jump(w_cursor, cand_ayah):
+                sc_jump, _ = best_consume_for_ayah(w_cursor, cand_ayah)
+                if sc_jump > best_jump_sc:
+                    best_jump_sc = sc_jump
+                    jumped_idx = cand_idx
 
-    segmented_verses = []
-    for v in range(n_v):
-        w_start = splits[v]
-        w_end = splits[v + 1]
-        verse_asr = active_asr_words[w_start:w_end]
-        if not verse_asr:
+        if jumped_idx is not None:
+            v_cursor = jumped_idx
             continue
-        ayah = selected_ayahs[v]
-        seg_norm = " ".join(w["norm"] for w in verse_asr)
-        v_score = fuzz.ratio(seg_norm, ayah["norm_text"])
-        segmented_verses.append(
-            {
-                **ayah,
-                "start_time": verse_asr[0]["start"],
-                "end_time": verse_asr[-1]["end"],
-                "asr_words": [w["word"] for w in verse_asr],
-                "match_score": round(v_score, 1),
-            }
-        )
+
+        w_cursor += 1
 
     return segmented_verses
 

@@ -39,17 +39,7 @@ export async function getOptionalProfile(): Promise<{ id: string; user_code: str
  * migration 0013) — pages address other users by `user_code`. Redirects to /login otherwise.
  */
 export async function getCurrentProfile(): Promise<{ id: string; user_code: string }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect('/login');
-
-  const { data } = await supabase
-    .from('users')
-    .select('id, user_code')
-    .eq('auth_user_id', user.id)
-    .single();
-  if (!data) redirect('/login');
-  return data;
+  const profile = await getOptionalProfile();
+  if (!profile) redirect('/login');
+  return profile;
 }

@@ -135,7 +135,8 @@ export function buildPageModel(input: PageInput): Array<[number, Line]> {
     const cur = slots.get(n)!;
     if (cur.kind !== 'words') return;
     const next = slots.get(sortedKeys[i + 1]);
-    const nextIsBreak = !next || next.kind === 'header' || next.kind === 'basmala';
+    // A page boundary alone doesn't end a surah. Justify it like any other line.
+    const nextIsBreak = next?.kind === 'header' || next?.kind === 'basmala';
     const isLast = i === sortedKeys.length - 1;
     const surahEndsHere =
       isLast && !!lastPageVerse && !!lastChapter && lastPageVerse.verse_number === lastChapter.verses_count;

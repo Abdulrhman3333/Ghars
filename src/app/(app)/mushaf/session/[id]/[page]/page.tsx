@@ -2,9 +2,14 @@ import { notFound } from 'next/navigation';
 import { getCurrentProfile } from '@/lib/auth';
 import { createClient } from '@/lib/supabase/server';
 import { loadMushafPage } from '@/lib/mushaf/load';
-import { loadMarks } from '@/lib/mushaf/marks';
+import { loadMarks, loadHistory } from '@/lib/mushaf/marks';
+import { Bookmark } from '@/components/mushaf/bookmark';
 import { buildPageModel } from '@/lib/mushaf/model';
-import { MushafView, type VerseSegmentAudio, type WordCorrectionAudio } from '@/components/mushaf/mushaf-view';
+import {
+  MushafView,
+  type VerseSegmentAudio,
+  type WordCorrectionAudio,
+} from '@/components/mushaf/mushaf-view';
 import { isAcceptedViewer } from '@/lib/mushaf/viewer-access';
 
 export default async function SessionMushafPage({
@@ -21,7 +26,7 @@ export default async function SessionMushafPage({
   const supabase = await createClient();
   const { data: session } = await supabase
     .from('mushaf_sessions')
-    .select('id, state, session_flow, listener_id, reciter_id')
+    .select('id, state, session_flow, listener_id, reciter_id, private_saved')
     .eq('id', id)
     .single();
   if (!session) notFound();
@@ -60,10 +65,11 @@ export default async function SessionMushafPage({
     !!myPendingPeerReview;
 
   const lines = buildPageModel(loaded.input);
-  const initialMarks = await loadMarks(
-    { kind: 'session', sessionId: id, editable },
-    loaded.locations,
-  );
+  const primary = editable && session.listener_id===me.id;
+  const [initialMarks, history] = await Promise.all([
+    loadMarks({ kind:'session',sessionId:id,editable,reviewerId:me.id },loaded.locations),
+    primary ? loadHistory(session.reciter_id,page,id).catch(() => null) : [],
+  ]);
 
   // Load latest student recording and verse segments
   const { data: recording } = await supabase
@@ -82,7 +88,8 @@ export default async function SessionMushafPage({
       supabase
         .from('session_verse_segments')
         .select('verse_key, start_ms, end_ms')
-        .eq('recording_id', recording.id),
+        .eq('recording_id', recording.id)
+        .in('verse_key', loaded.input.verses.map(v=>v.verse_key)),
     ]);
     studentAudioUrl = signedAudio.data?.signedUrl ?? null;
     const pageVerseKeys = new Set(loaded.input.verses.map((v) => v.verse_key));
@@ -98,28 +105,32 @@ export default async function SessionMushafPage({
   // Load teacher word corrections for words on this page
   const { data: correctionRows } = await supabase
     .from('session_word_corrections')
-    .select('location, storage_path')
+    .select('location, storage_path, gap_index, marker_id')
     .eq('session_id', id)
     .in('location', loaded.locations);
 
   const initialWordCorrections: WordCorrectionAudio[] = [];
   if (correctionRows && correctionRows.length > 0) {
-    const signedList = await Promise.all(
-      correctionRows.map(async (row) => {
-        const res = await supabase.storage.from('audio').createSignedUrl(row.storage_path, 3600);
-        return {
-          location: row.location,
-          audioUrl: res.data?.signedUrl ?? '',
-        };
-      }),
-    );
-    for (const item of signedList) {
-      if (item.audioUrl) initialWordCorrections.push(item);
+    const paths = [...new Set(correctionRows.map(row => row.storage_path))];
+    const { data } = await supabase.storage.from('audio').createSignedUrls(paths, 3600);
+    // Match by path even when Storage omits an inaccessible object.
+    const urls = new Map(data?.filter(item => !item.error).map(item => [item.path, item.signedUrl]));
+    for (const row of correctionRows) {
+      const audioUrl = urls.get(row.storage_path);
+      if (audioUrl) initialWordCorrections.push({
+        location: row.location, gapIndex: row.gap_index, markerId: row.marker_id, audioUrl,
+      });
     }
   }
 
   return (
+    <>
+    {(editable || (session.state==='draft' && session.reciter_id===me.id)) &&
+      <Bookmark page={page} session={id} owner={me.id}/>}
     <MushafView
+      sessionSettings
+      history={primary && history ? history : undefined}
+      historyUnavailable={history === null}
       page={page}
       lines={lines}
       chapterNames={loaded.chapterNames}
@@ -128,10 +139,12 @@ export default async function SessionMushafPage({
       initialMarks={initialMarks}
       hrefBase={`/mushaf/session/${id}/`}
       sessionId={id}
+      localStoreKey={`review:${me.id}:${id}`}
       canEdit={editable}
       studentAudioUrl={studentAudioUrl}
       verseSegments={verseSegments}
       initialWordCorrections={initialWordCorrections}
     />
+    </>
   );
 }
