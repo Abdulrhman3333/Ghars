@@ -15,6 +15,7 @@ import { useRouter } from 'next/navigation';
 import ar from '@/messages/ar.json';
 import type { ErrorSubtype, ErrorType } from '@/lib/mushaf/load';
 import type { Line, LineItem, WordItem } from '@/lib/mushaf/model';
+import { errorColor, errorPalette } from '@/lib/mushaf/error-palette';
 import { clusterize } from '@/lib/mushaf/clusters';
 import { planLetter, planWord, type MarkPlan, type MarkRow, type Tool } from '@/lib/mushaf/plan';
 import {
@@ -153,9 +154,12 @@ export function MushafView(props: Props) {
   const rowsRef = useRef<MarkRow[]>(initialMarks);
   const [tool, setTool] = useState<Tool>(defaultTool);
   const [subtypeId, setSubtypeId] = useState<number | null>(null);
+  const palette = useMemo(() => errorPalette(types, subtypes), [types, subtypes]);
+  const subtypeById = useMemo(() => new Map(subtypes.map(subtype => [subtype.id, subtype])), [subtypes]);
   const [modalTool, setModalTool] = useState<Tool | null>(null);
   const [modalSubtype, setModalSubtype] = useState<number | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [advancedTypeId, setAdvancedTypeId] = useState<number | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -680,12 +684,6 @@ export function MushafView(props: Props) {
     }, LONG_PRESS_MS);
   }
 
-  function endPress(item: WordItem) {
-    if (pressTimer.current) clearTimeout(pressTimer.current);
-    pressTimer.current = null;
-    if (!pressLong.current) onWordTap(item);
-  }
-
   function cancelPress() {
     if (pressTimer.current) clearTimeout(pressTimer.current);
     pressTimer.current = null;
@@ -701,7 +699,10 @@ export function MushafView(props: Props) {
     return m;
   }, [rows]);
 
-  const colorOf = (typeId: number) => typeById.get(typeId)?.color_hex ?? '';
+  const colorOf = (typeId: number, subtype: number | null = null) => {
+    const type = typeById.get(typeId);
+    return type ? errorColor(type, subtype === null ? undefined : subtypeById.get(subtype)) : '';
+  };
 
   function wordColors(loc: string) {
     const list = [...(rowsByLoc.get(loc) ?? [])].sort((a, b) => Number(a.readonly) - Number(b.readonly));
@@ -709,9 +710,9 @@ export function MushafView(props: Props) {
     const letters = new Map<number, string>();
     for (const r of list) {
       if (r.letterIndex === null) {
-        if (word === null) word = colorOf(r.typeId);
+        if (word === null) word = colorOf(r.typeId, r.subtypeId);
       } else if (!letters.has(r.letterIndex)) {
-        letters.set(r.letterIndex, colorOf(r.typeId));
+        letters.set(r.letterIndex, colorOf(r.typeId, r.subtypeId));
       }
     }
     return { word, letters };
@@ -748,14 +749,14 @@ export function MushafView(props: Props) {
       'data-loc': item.location,
       title: hasTeacherVoice ? ar.mushaf.playTeacherWord : undefined,
       onPointerDown: () => !blocked && editable && startPress(item),
-      onPointerUp: () => !blocked && editable && endPress(item),
+      onPointerUp: cancelPress,
       onPointerLeave: cancelPress,
       onPointerCancel: cancelPress,
       onClick: blocked
         ? () => flashBanner(ar.mushaf.bismillahBlocked)
-        : !editable
-          ? () => onWordTap(item)
-          : undefined,
+        : () => {
+            if (!editable || !pressLong.current) onWordTap(item);
+          },
       onContextMenu: (e: MouseEvent) => e.preventDefault(),
     };
     if (letters.size) {
@@ -826,6 +827,13 @@ export function MushafView(props: Props) {
   }
 
   const modalWordColors = modal ? wordColors(modal.location) : null;
+  const letterShortcuts = palette.shortcuts.filter(choice => choice.subtypeId !== null);
+  const activeLetterShortcut = letterShortcuts.some(choice =>
+    choice.typeId === modalTool && choice.subtypeId === modalSubtype);
+  const chooseLetterError = (typeId: number, subtype: number | null) => {
+    setModalTool(typeId);
+    setModalSubtype(subtype);
+  };
   const modalClusters = modal ? clusterize(modal.text) : [];
   /* existing mistake per letter (readonly marks win, same as wordColors) */
   const modalLetterMarks = new Map<number, MarkRow>();
@@ -978,7 +986,7 @@ export function MushafView(props: Props) {
               }}
               className="flex items-center gap-1 rounded-lg border border-sand bg-white px-2.5 py-1.5 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-amber-brand"
             >
-              <span className="block h-3 w-3 rounded-full" style={{ background: type.color_hex }} />
+              <span className="block h-3 w-3 rounded-full" style={{ background: colorOf(type.id) }} />
               {type.code === 'harakat_errors'
                 ? ar.mushaf.harakat
                 : type.name_ar}
@@ -986,10 +994,14 @@ export function MushafView(props: Props) {
           ))}
           <button
             type="button"
-            onClick={() => setAdvancedOpen(true)}
+            aria-haspopup="dialog"
+            onClick={() => {
+              setShowAdvanced(false);
+              setAdvancedOpen(true);
+            }}
             className="rounded-lg border border-gold bg-card px-2.5 py-1.5 text-xs font-bold text-gold-dark"
           >
-            {ar.mushaf.advancedErrors}
+            {ar.mushaf.errorPalette.more}
           </button>
 
           {/* Push-to-Talk button for the teacher in a session */}
@@ -1130,6 +1142,7 @@ export function MushafView(props: Props) {
         <div
           role="dialog"
           aria-modal="true"
+          aria-label={ar.mushaf.errorPalette.more}
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-2 sm:items-center sm:p-4"
           onClick={() => setAdvancedOpen(false)}
         >
@@ -1138,7 +1151,7 @@ export function MushafView(props: Props) {
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-3">
-              <h2 className="font-bold text-gold-dark">{ar.mushaf.advancedErrors}</h2>
+              <h2 className="font-bold text-gold-dark">{ar.mushaf.errorPalette.more}</h2>
               <button
                 type="button"
                 onClick={() => setAdvancedOpen(false)}
@@ -1148,41 +1161,71 @@ export function MushafView(props: Props) {
               </button>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              {orderedTypes
-                .filter((type) => subtypes.some((subtype) => subtype.error_type_id === type.id))
-                .map((type) => (
-                  <button
-                    key={type.id}
-                    type="button"
-                    aria-pressed={advancedTypeId === type.id}
-                    onClick={() => setAdvancedTypeId(type.id)}
-                    className="flex items-center gap-1.5 rounded-xl border border-sand bg-white px-3 py-2 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-amber-brand"
-                  >
-                    <span className="block h-3 w-3 rounded-full" style={{ background: type.color_hex }} />
-                    {type.name_ar}
-                  </button>
-                ))}
+            <div className="grid grid-cols-2 gap-2">
+              {palette.shortcuts.map(choice => (
+                <button
+                  key={choice.code}
+                  type="button"
+                  aria-pressed={tool === choice.typeId && subtypeId === choice.subtypeId}
+                  className="flex min-h-11 items-center gap-2 rounded-lg border border-sand px-3 py-2 text-start font-bold text-gold-dark"
+                  onClick={() => {
+                    setTool(choice.typeId);
+                    setSubtypeId(choice.subtypeId);
+                    setAdvancedOpen(false);
+                  }}
+                >
+                  <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: choice.color }} />
+                  {choice.label}
+                </button>
+              ))}
             </div>
+            <button
+              type="button"
+              className="btn-secondary text-xs"
+              aria-expanded={showAdvanced}
+              onClick={() => setShowAdvanced(!showAdvanced)}
+            >
+              {ar.mushaf.advancedErrors}
+            </button>
+            {showAdvanced && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  {orderedTypes
+                    .filter((type) => subtypes.some((subtype) => subtype.error_type_id === type.id))
+                    .map((type) => (
+                      <button
+                        key={type.id}
+                        type="button"
+                        aria-pressed={advancedTypeId === type.id}
+                        onClick={() => setAdvancedTypeId(type.id)}
+                        className="flex items-center gap-1.5 rounded-xl border border-sand bg-white px-3 py-2 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-amber-brand"
+                      >
+                        <span className="block h-3 w-3 rounded-full" style={{ background: colorOf(type.id) }} />
+                        {type.name_ar}
+                      </button>
+                    ))}
+                </div>
 
-            {advancedTypeId && (
-              <div className="grid gap-2 sm:grid-cols-2">
-                {subtypes
-                  .filter((subtype) => subtype.error_type_id === advancedTypeId)
-                  .map((subtype) => (
-                    <button
-                      key={subtype.id}
-                      type="button"
-                      onClick={() => {
-                        setTool(subtype.error_type_id);
-                        setSubtypeId(subtype.id);
-                        setAdvancedOpen(false);
-                      }}
-                      className="rounded-xl border border-sand bg-white px-3 py-3 text-start text-sm font-bold text-ink transition active:scale-[0.98] hover:border-amber-brand"
-                    >
-                      {subtype.name_ar}
-                    </button>
-                  ))}
+                {advancedTypeId && (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {subtypes
+                      .filter((subtype) => subtype.error_type_id === advancedTypeId)
+                      .map((subtype) => (
+                        <button
+                          key={subtype.id}
+                          type="button"
+                          onClick={() => {
+                            setTool(subtype.error_type_id);
+                            setSubtypeId(subtype.id);
+                            setAdvancedOpen(false);
+                          }}
+                          className="rounded-xl border border-sand bg-white px-3 py-3 text-start text-sm font-bold text-ink transition active:scale-[0.98] hover:border-amber-brand"
+                        >
+                          {subtype.name_ar}
+                        </button>
+                      ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1190,10 +1233,10 @@ export function MushafView(props: Props) {
       )}
 
       {modal && modalWordColors && (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setModal(null)}>
-          <div className="card w-full max-w-md space-y-4" onClick={(e) => e.stopPropagation()}>
+        <div role="dialog" aria-modal="true" aria-label={modal.text} className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setModal(null)}>
+          <div className="card max-h-[90dvh] w-full max-w-2xl space-y-4 overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
-              <p className="text-sm font-bold text-gold-dark" dir="ltr">{modal.location}</p>
+              <h2 className="font-quran text-xl font-bold text-gold-dark">{modal.text}</h2>
               <button type="button" onClick={() => setModal(null)} className="btn-secondary px-3 py-1 text-xs">
                 {ar.mushaf.close}
               </button>
@@ -1217,8 +1260,9 @@ export function MushafView(props: Props) {
                       {cl}
                     </button>
                     {letterMark && (
-                      <span className="text-[10px] font-bold leading-none" style={{ color: colorOf(letterMark.typeId) }}>
-                        {typeById.get(letterMark.typeId)?.name_ar}
+                      <span className="text-[10px] font-bold leading-none" style={{ color: colorOf(letterMark.typeId, letterMark.subtypeId) }}>
+                        {(letterMark.subtypeId === null ? undefined : subtypeById.get(letterMark.subtypeId)?.name_ar)
+                        ?? typeById.get(letterMark.typeId)?.name_ar}
                       </span>
                     )}
                   </span>
@@ -1232,39 +1276,56 @@ export function MushafView(props: Props) {
               {modalTool === null ? ar.mushaf.chooseKindFirst : ar.mushaf.letterHint}
             </p>
 
-            {/* kind of mistake, chosen here inside the word — ordered according to user appearance settings */}
             <div className="flex flex-wrap items-center justify-center gap-1.5">
-              {orderedTypes.map((t) => (
+              {palette.categories.map(choice => (
                 <button
-                  key={t.id}
+                  key={choice.typeId}
                   type="button"
                   disabled={!editable}
-                  aria-pressed={modalTool === t.id}
-                  onClick={() => setModalTool(t.id)}
-                  className="flex items-center gap-1 rounded-lg border border-sand bg-white px-2 py-1 text-xs font-bold text-gold-dark disabled:opacity-60 aria-pressed:ring-2 aria-pressed:ring-amber-brand"
+                  aria-pressed={!activeLetterShortcut && modalTool === choice.typeId}
+                  onClick={() => chooseLetterError(choice.typeId, choice.subtypeId)}
+                  className="flex items-center gap-1.5 rounded-lg border border-sand bg-white px-2 py-1 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-gold-dark"
                 >
-                  <span className="block h-3 w-3 rounded-full" style={{ background: t.color_hex }} />
-                  {t.name_ar}
+                  <span className="h-3 w-3 rounded-full" style={{ background: choice.color }} />
+                  {choice.label}
                 </button>
               ))}
             </div>
-            {modalTool !== null && subtypes.some((subtype) => subtype.error_type_id === modalTool) && (
-              <select
-                aria-label={ar.mushaf.advancedErrors}
-                value={modalSubtype ?? ''}
-                onChange={(e) => setModalSubtype(e.target.value ? Number(e.target.value) : null)}
-                className="field-input mx-auto w-auto py-1 text-xs"
-              >
-                <option value="">{ar.mushaf.anySubtype}</option>
-                {subtypes
-                  .filter((s) => s.error_type_id === modalTool)
-                  .map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name_ar}
-                    </option>
-                  ))}
-              </select>
-            )}
+            <details open={activeLetterShortcut || undefined} className="text-center">
+              <summary className="cursor-pointer text-xs font-bold text-gold-dark">{ar.mushaf.errorPalette.more}</summary>
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                {letterShortcuts.map(choice => (
+                  <button
+                    key={choice.code}
+                    type="button"
+                    disabled={!editable}
+                    aria-pressed={modalTool === choice.typeId && modalSubtype === choice.subtypeId}
+                    onClick={() => chooseLetterError(choice.typeId, choice.subtypeId)}
+                    className="flex items-center gap-1.5 rounded-lg border border-sand bg-white px-2 py-1 text-xs font-bold text-gold-dark aria-pressed:ring-2 aria-pressed:ring-gold-dark"
+                  >
+                    <span className="h-3 w-3 rounded-full" style={{ background: choice.color }} />
+                    {choice.label}
+                  </button>
+                ))}
+              </div>
+              {modalTool !== null && subtypes.some((subtype) => subtype.error_type_id === modalTool) && (
+                <select
+                  aria-label={ar.mushaf.advancedErrors}
+                  value={modalSubtype ?? ''}
+                  onChange={(e) => setModalSubtype(e.target.value ? Number(e.target.value) : null)}
+                  className="field-input mx-auto w-auto py-1 text-xs"
+                >
+                  <option value="">{ar.mushaf.anySubtype}</option>
+                  {subtypes
+                    .filter((s) => s.error_type_id === modalTool)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name_ar}
+                      </option>
+                    ))}
+                </select>
+              )}
+            </details>
           </div>
         </div>
       )}

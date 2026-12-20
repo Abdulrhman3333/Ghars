@@ -47,7 +47,7 @@ export function planLetter(
   const letterRows = rows.filter((r) => r.location === loc && !r.readonly && r.letterIndex === index);
   if (tool === 'erase') return { location: loc, removeIds: letterRows.map((r) => r.id), insert: null };
 
-  const same = letterRows.find((r) => r.typeId === tool);
+  const same = letterRows.find((r) => r.typeId === tool && r.subtypeId === subtypeId);
   if (same) return { location: loc, removeIds: [same.id], insert: null };
 
   return {
